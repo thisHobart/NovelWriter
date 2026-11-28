@@ -11,7 +11,7 @@ import httpx
 import pytest
 from openai import AsyncOpenAI
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QToolButton
+from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QToolButton
 from test_video_page_refresh import offline, scenario, ui  # noqa: F401
 from test_video_v2_repository import novel, project, prompt_project  # noqa: F401
 
@@ -239,6 +239,8 @@ def test_chat_reads_inventory_only_on_model_tool_call(
         "find_project_images",
         "show_shot_images",
         "check_video_inputs",
+        "read_shot_context",
+        "propose_video_prompt",
     ]
     preview = RequestPreviewDialog(chat, context, 48000, attached=attached)
     panel = preview.findChild(QPlainTextEdit, "requestTools")
@@ -298,8 +300,12 @@ def test_shot_inspection_sends_descriptions_and_displays_selected_images(
         "set_shot_frames",
         "show_shot_images",
         "check_video_inputs",
+        "read_shot_context",
+        "propose_video_prompt",
     ]
     assert all(tool["function"]["description"] for tool in context.tools)
+    assert "当前镜头状态" in context.request[-1]["content"]
+    assert "<Picture 9> 缓慢推进" not in context.request[-1]["content"]
     release = threading.Event()
     returned = {}
 
@@ -321,8 +327,12 @@ def test_shot_inspection_sends_descriptions_and_displays_selected_images(
             "role": "assistant",
             "content": None,
             "tool_calls": [
-                {"id": name, "type": "function", "function": {"name": name, "arguments": "{}"}}
-                for name in ("show_shot_images", "check_video_inputs")
+                {"id": name, "type": "function", "function": {"name": name, "arguments": arguments}}
+                for name, arguments in (
+                    ("show_shot_images", "{}"),
+                    ("check_video_inputs", "{}"),
+                    ("read_shot_context", '{"parts":["draft"]}'),
+                )
             ],
         }
 
@@ -344,6 +354,7 @@ def test_shot_inspection_sends_descriptions_and_displays_selected_images(
         wait_until(lambda: not workbench.tasks.busy("text"))
 
     contents = returned["show_shot_images"]
+    assert returned["read_shot_context"] == {"draft": "<Video 1> <Picture 9> 缓慢推进"}
     assert all("thumbnail" not in slot for slot in contents["slots"])
     assert any(slot.get("name") == path.name for slot in contents["slots"])
     issues = {issue["field"]: issue for issue in returned["check_video_inputs"]["issues"]}
@@ -373,6 +384,50 @@ def test_shot_inspection_sends_descriptions_and_displays_selected_images(
     assert ("image", "首帧图片") in {
         (issue["field"], issue.get("slot")) for issue in missing["issues"]
     }
+
+
+def test_video_prompt_draft_applies_only_to_unchanged_editor(
+    ui: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    workbench = ui.workbench
+    workbench.navigate("video_prompts")
+    workbench.specs.tabs.setCurrentIndex(3)
+    chat, media = workbench.chat, workbench.specs.media
+    original = "环绕主体。保留水面反光。"
+    draft = "缓慢向前推进。保留水面反光。"
+    media.prompt.setPlainText(original)
+    choices = iter([("read_shot_context", {"parts": ["draft"]}),
+                    ("propose_video_prompt", {"prompt": draft})])
+
+    def complete(
+        self: ScriptLLM, messages: list[JsonObject], *, tools: list[JsonObject] | None = None,
+        trace_prompt: ModelRequest | None = None,
+    ) -> JsonObject:
+        name, arguments = next(choices)
+        if name == "propose_video_prompt":
+            assert json.loads(messages[-1]["content"]) == {"draft": original}
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"id": name, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+        ]}
+
+    monkeypatch.setattr(ScriptLLM, "_completion", complete)
+    chat.input.setPlainText("只把环绕改成向前推进")
+    chat.send()
+    wait_until(lambda: not workbench.tasks.busy("text"))
+    message = chat.service().store.get(chat.conversation_id)["messages"][-1]
+    assert message["content"] == draft
+    assert media.prompt.toPlainText() == original
+    media.prompt.setPlainText("手工改了后续内容")
+    with pytest.raises(WorkspaceError, match="已变化"):
+        chat.apply_video_prompt_draft(chat.conversation_id, message["id"])
+    assert media.prompt.toPlainText() == "手工改了后续内容"
+    media.prompt.setPlainText(original)
+    button = chat.findChild(QPushButton, "applyVideoPromptDraft")
+    assert button is not None
+    button.click()
+    assert media.prompt.toPlainText() == draft
+    saved = load_shot_drafts(workbench.output_dir)
+    assert saved[media.target["shot_id"]][media.loaded_workflow_id]["prompt"] == draft
 
 
 @pytest.mark.parametrize("slots", [("first_frame",), ("first_frame", "last_frame")])
