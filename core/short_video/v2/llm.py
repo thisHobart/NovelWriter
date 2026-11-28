@@ -99,16 +99,6 @@ def _valid_message(message: object) -> bool:
     )
 
 
-def _has_images(messages: list[JsonObject]) -> bool:
-    return any(
-        part.get("type") == "image_url"
-        for message in messages
-        if isinstance(message.get("content"), list)
-        for part in message["content"]
-        if isinstance(part, dict)
-    )
-
-
 class ScriptLLM:
     def __init__(
         self,
@@ -154,7 +144,12 @@ class ScriptLLM:
                 "INVALID_INPUT",
                 "模型请求的消息格式无效",
             )
-            has_images = _has_images(prompt)
+            has_images = any(
+                part["type"] == "image_url"
+                for message in prompt
+                if isinstance(message["content"], list)
+                for part in message["content"]
+            )
         return self._send(prompt, lambda: self._request(prompt), has_images=has_images)
 
     def with_tools(self, messages: list[JsonObject], tools: list[JsonObject]) -> JsonObject:
@@ -166,7 +161,7 @@ class ScriptLLM:
                 return {"role": "assistant", "content": value}
             return self._completion(messages, tools=tools)
 
-        return self._send(messages, request, has_images=_has_images(messages))
+        return self._send(messages, request)
 
     def _send(
         self, prompt: ModelRequest, request: Callable[[], Reply], *, has_images: bool = False

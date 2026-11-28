@@ -12,17 +12,13 @@ from .contracts import JsonObject
 from .image_search import INVENTORY_PAGE_SIZE, ProjectImageSearch, cached_thumbnail
 from .llm import ScriptLLM
 from .media_service import MediaService
-from .models import WorkspaceError, encode, require, text
-from .repository import ProjectRepository
-from .shot_chat_context import SHOT_CHAT_PARTS, read_shot_chat_context, video_prompt_draft_target
+from .models import WorkspaceError, encode, require
 
 MAX_TOOL_ROUNDS = 4
 FRAME_LABELS = {"first_frame": "首帧", "last_frame": "尾帧"}
 INVENTORY_TOOL = "list_project_images"
 SHOW_SHOT_IMAGES = "show_shot_images"
 CHECK_VIDEO_INPUTS = "check_video_inputs"
-READ_SHOT_CONTEXT = "read_shot_context"
-PROPOSE_VIDEO_PROMPT = "propose_video_prompt"
 
 
 def tool_rules(has_frame_target: bool, has_video_inspection: bool = False) -> str:
@@ -42,9 +38,6 @@ def tool_rules(has_frame_target: bool, has_video_inspection: bool = False) -> st
             "用户想看当前镜头已选图片时，调用 show_shot_images，"
             "聊天会展示缩略图和未选槽位。用户询问能否生成视频、缺什么或为什么不能生成时，"
             "先调用 check_video_inputs，根据它的本地校验结果回复。"
-            "需要镜头详情时，用 read_shot_context 一次读取本轮必要的资料。写作规则在需要写稿时读取。"
-            "用户要求生成或改写完整视频提示词时，用 propose_video_prompt 交付正文供用户确认。"
-            "讨论和核对直接回答，首帧与用户的明确要求冲突时先说明并确认下一步。"
         )
     return rules
 
@@ -132,32 +125,6 @@ def frame_tools(roles: list[str], *, video_inspection: bool = False) -> list[Jso
                     },
                 }
             )
-        tools.append({
-            "type": "function",
-            "function": {
-                "name": READ_SHOT_CONTEXT,
-                "description": "按需读取当前镜头资料。draft 为右侧现稿，storyboard 为本镜分镜，"
-                "previous/next 为相邻镜头，inputs 为实际设置和选图清单，"
-                "images 为实际图像，rules 为视频提示词写法。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"parts": {"type": "array", "minItems": 1,
-                                             "items": {"type": "string", "enum": list(SHOT_CHAT_PARTS)}}},
-                    "required": ["parts"], "additionalProperties": False,
-                },
-            },
-        })
-        tools.append({
-            "type": "function",
-            "function": {
-                "name": PROPOSE_VIDEO_PROMPT,
-                "description": "交付已写好的完整视频提示词供用户确认应用。只用于用户要求出稿的情况。",
-                "parameters": {
-                    "type": "object", "properties": {"prompt": {"type": "string"}},
-                    "required": ["prompt"], "additionalProperties": False,
-                },
-            },
-        })
     return tools
 
 
@@ -320,7 +287,6 @@ class FrameAgent:
                 )
             require(len(calls) <= 8, "INVALID_OUTPUT", "模型请求了过多的查图操作")
             messages.append(reply)
-            image_messages = []
             for call in calls:
                 self.token.raise_if_cancelled()
                 function = call.get("function") or {}
@@ -333,27 +299,7 @@ class FrameAgent:
                         "INVALID_INPUT",
                         "工具不可用",
                     )
-                    if name == PROPOSE_VIDEO_PROMPT:
-                        require(
-                            self.video_inspection is not None and args.keys() == {"prompt"},
-                            "INVALID_INPUT", "请选择镜头并提供完整的视频提示词",
-                        )
-                        prompt = text(args["prompt"], "视频提示词")
-                        self.card["prompt_draft"] = video_prompt_draft_target(self.video_inspection)
-                        if self.card["bindings"]:
-                            self.card["state"] = "ready"
-                        return prompt, self.card
-                    if name == READ_SHOT_CONTEXT:
-                        require(
-                            self.video_inspection is not None and args.keys() == {"parts"},
-                            "INVALID_INPUT", "请在镜头页选择要读取的资料",
-                        )
-                        result, pictures = read_shot_chat_context(
-                            ProjectRepository(self.search.output_dir), self.video_inspection, args["parts"]
-                        )
-                        image_messages.extend(pictures)
-                    else:
-                        result = self._call(name, args)
+                    result = self._call(name, args)
                 except WorkspaceError as exc:
                     result = {"error": str(exc)}
                 except (TypeError, ValueError):
@@ -361,7 +307,6 @@ class FrameAgent:
                 messages.append(
                     {"role": "tool", "tool_call_id": call["id"], "content": encode(result)}
                 )
-            messages.extend(image_messages)
 
         self.token.raise_if_cancelled()
         raise WorkspaceError("INVALID_OUTPUT", "模型在工具调用轮次用完后仍未给出回复")

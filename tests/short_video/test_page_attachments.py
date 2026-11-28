@@ -442,14 +442,13 @@ def test_prompt_chips_name_the_object_or_shot_and_the_image_tab_attaches_nothing
     assert "## 人物 · 寻井人·2（常态）的设定" in material
     assert "（当前显示）\n正向提示词：双手捧着铜钥匙" in material
     specs.tabs.setCurrentIndex(3)
-    assert chip.text == "附带第 1 镜" and chip.attach_button.text() == "+ 附带当前镜头"
+    assert chip.text == "附带第 1 镜视频提示词" and chip.attach_button.text() == "+ 附带本镜视频提示词"
     specs.media.prompt.setPlainText("<Picture 1> 慢慢举起铜钥匙")
     material = chat.selected_attachment()["material"]
-    summary = json.loads(material.split("\n", 1)[1])
-    assert summary["shot"] == 1 and summary["draft_exists"]
-    assert "慢慢举起铜钥匙" not in material and "本镜的分镜" not in material
+    assert "## 本镜的分镜（共 3 镜，合计 21 秒）\n### 第 1 镜" in material
+    assert "## 视频提示词（输入框里的当前内容）\n<Picture 1> 慢慢举起铜钥匙" in material
     specs.objects.setCurrentIndex(2)
-    assert chip.text == "附带第 3 镜"
+    assert chip.text == "附带第 3 镜视频提示词"
     chip.detach_button.click()
     specs.tabs.setCurrentIndex(1)
     assert chip.isChecked() and chip.text == "附带场景提示词 · 老宅（常态） · 已保存"

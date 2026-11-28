@@ -21,8 +21,7 @@
 | 继续未完成任务 | get_recovery(repository, stage) → ResumeWork(repository, task_id) | 校验原任务输入与目标，从检查点继续；不新建生成任务 |
 | 查看／停止 | repository.load()["runs"] / 所选通道 runner.cancel_current() | 页面读取状态，CancelToken 传播停止请求；保留已落盘内容 |
 | 导出 | ExportService.snapshot / export(destination, *, keys, allow_partial=False, overwrite=False) | 仅接受 .md，其他扩展名返回 INVALID_INPUT；本地验证并输出所选内容，不以 confirmation 为门槛 |
-| 聊天讨论 | ConversationService.prepare / preview / execute；chat_attachment(workbench, page, question) | 用户消息、有效历史及页面资料。镜头页初始只带镜头状态，`read_shot_context` 按需读取对应资料。保留项目隔离和手动重试 |
-| 聊天视频提示词草案 | `propose_video_prompt` → ChatPanel.apply_video_prompt_draft | 聊天模型交付完整正文并绑定本轮镜头、视频设置与现稿。用户点击应用后校验绑定，再写入右侧视频草稿 |
+| 聊天讨论 | ConversationService.prepare / preview / execute；chat_attachment(workbench, page, question) | 用户消息、有效历史及当前页面的只读附带内容（分镜、原文、改写、人物／场景／道具提示词、镜头视频设置）；回复供手动修改，不自动写回；保留项目隔离和手动重试 |
 | 聊天修改多个镜头 | ChatPanel.send_edit(items) → ConversationService.prepare(..., storyboard_edit=...) → ChatWork；ShotEditPanel.apply / undo_apply | 回复中的 affected_shots 清单选镜，revised_shots 逐镜检查后由用户应用到编辑稿（未保存），可撤销 |
 | 镜头检查行 | feedback.record_check(repository, record, state, *, shot_index=None) → {status, summary, issues, stale} | status 为 passed／issues／other_shots／incomplete／unchecked；按 target_path 的 shots[i] 筛出本镜问题，issues 是可读的问题加建议；stale 为已更新的来源名称。record_message 保持原有一行文字 |
 

@@ -11,15 +11,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from core.short_video.v2.contracts import JsonObject
-from core.short_video.v2.models import STAGE_LABELS, encode
+from core.short_video.v2.models import STAGE_LABELS, require
 from core.short_video.v2.page_material import (
     asset_prompt_label,
     asset_prompt_material,
     copy_material,
+    shot_video_label,
+    shot_video_material,
     source_label,
     source_material,
 )
-from core.short_video.v2.shot_chat_context import shot_chat_summary
 from core.short_video.v2.storyboard_chat import KIND_LABELS, read_storyboard_material
 
 from .artifact_page import ArtifactPage
@@ -80,9 +81,9 @@ def chat_offer(page: object) -> ChatOffer | None:
         return ChatOffer("source", "当前原文", label, "先粘贴或导入原文", parts)
     if isinstance(page, PromptPage) and page.tabs.currentIndex() == SHOT_TAB:
         shown = page.objects.currentData() is not None
-        label = f"第 {page.objects.currentIndex() + 1} 镜" if shown else ""
-        parts = "关联当前镜头。提示词、分镜、设置和图片按本轮需要读取。"
-        return ChatOffer("shot_video", "当前镜头", label, "先生成分镜", parts)
+        label = shot_video_label(page.objects.currentIndex() + 1) if shown else ""
+        parts = "附带：本镜和前后镜的分镜、视频提示词（输入框里的当前内容）、参考图片和首尾帧、时长和分辨率"
+        return ChatOffer("shot_video", "本镜视频提示词", label, "先生成分镜", parts)
     if isinstance(page, PromptPage) and page.tabs.currentIndex() < len(ASSET_TABS):
         kind = ASSET_TABS[page.tabs.currentIndex()]
         word = KIND_LABELS[kind]
@@ -127,10 +128,13 @@ def chat_attachment(workbench: Workbench, page: object, question: str = "") -> J
         return asset_prompt_material(
             spec, catalog["content"]["entities"], page.editor.index, unsaved=page.dirty
         )
-    summary = shot_chat_summary(
-        page.objects.currentIndex() + 1, page.media.workflows.currentText(), page.media.chat_inputs()
+    board = repository.current("storyboard")
+    require(board is not None, "INVALID_INPUT", "请先生成分镜")
+    shots = board["content"]["shots"]
+    shot_id = page.objects.currentData()
+    index = next((i for i, shot in enumerate(shots) if shot["shot_id"] == shot_id), None)
+    require(index is not None, "STALE_INPUT", "这个镜头已不在当前分镜中，请刷新后再试")
+    catalog = repository.record(board["dependency_refs"]["asset_catalog"])
+    return shot_video_material(
+        shots, index, catalog["content"]["entities"], page.media.chat_inputs()
     )
-    return {
-        "page": offer.key, "label": offer.label, "edit": False, "notes": [],
-        "material": "【当前镜头状态】\n" + encode(summary),
-    }

@@ -26,7 +26,6 @@ from core.short_video.v2.contracts import JsonObject
 from core.short_video.v2.conversation import ChatWork, ConversationService
 from core.short_video.v2.conversation_context import ConversationContext
 from core.short_video.v2.models import WorkspaceError, fingerprint, require
-from core.short_video.v2.shot_chat_context import video_prompt_draft_target
 from core.short_video.v2.storyboard_chat import read_storyboard_material
 from core.short_video.v2.storyboard_edits import display_text
 
@@ -357,8 +356,7 @@ class ChatPanel(QWidget):
     def refresh_reference(self) -> None:
         """The chip follows the page on screen: what it offers, and whether you detached it."""
         self.hint_timer.start()
-        if (self.frame_cards or any(m.get("frame_card", {}).get("prompt_draft") for m in self.current_messages)
-                or (self.edit_panel.page() is not None) != self.rendered_with_page):
+        if self.frame_cards or (self.edit_panel.page() is not None) != self.rendered_with_page:
             self.render_messages(self.current_messages)
         self.edit_panel.update_from(self.current_messages)
         offer = chat_offer(self.shown_page())
@@ -566,24 +564,6 @@ class ChatPanel(QWidget):
             ) from exc
         self.refresh()
 
-    def apply_video_prompt_draft(self, conversation_id: str, message_id: str) -> None:
-        require(
-            self.conversation_id == conversation_id and self.workbench.showing_shot_tab(),
-            "STALE_INPUT", "请回到草案对应的对话和镜头后应用",
-        )
-        history = self.service().store.get(conversation_id)["messages"]
-        message = next((row for row in history if row["id"] == message_id), {})
-        media = self.workbench.specs.media
-        snapshot = media.video_inspection()
-        target = message.get("frame_card", {}).get("prompt_draft")
-        require(
-            target is not None and snapshot is not None and target == video_prompt_draft_target(snapshot),
-            "STALE_INPUT", "镜头、工作流、选图、参数或提示词已变化，请重新生成草案",
-        )
-        media.require_editable_inputs()
-        media.prompt.setPlainText(message["content"])
-        media.remember_draft()
-
     def render_messages(self, messages: Sequence[JsonObject]) -> None:
         bar = self.messages.verticalScrollBar()
         follow = self.messages.at_end() or not self.messages.items
@@ -626,8 +606,7 @@ class ChatPanel(QWidget):
                 self.messages.add(UserMessage(message["content"], tag))
                 continue
             reply = AiMessage(display_text(message["content"]))
-            card = message.get("frame_card", {})
-            if card.get("candidates") or "shot_images" in card:
+            if card := message.get("frame_card"):
                 target = card["target"]
                 location = (
                     (target["shot_id"], target["storyboard_version_id"], target["workflow_id"])
@@ -645,17 +624,6 @@ class ChatPanel(QWidget):
                 )
                 self.frame_cards[message["id"]] = frame_card
                 reply.add_card(frame_card)
-            if draft := card.get("prompt_draft"):
-                apply_draft = QPushButton(f"应用到第 {draft['shot_number']} 镜")
-                apply_draft.setObjectName("applyVideoPromptDraft")
-                apply_draft.setEnabled(visible_target == (
-                    draft["shot_id"], draft["storyboard_version_id"], draft["workflow_id"],
-                ))
-                apply_draft.clicked.connect(
-                    lambda _checked=False, cid=self.conversation_id, mid=message["id"]:
-                    self.workbench.perform(lambda: self.apply_video_prompt_draft(cid, mid))
-                )
-                reply.add_card(apply_draft)
             if shots is not None and message["status"] == "complete":
                 if index == len(messages) - 1:
                     reply.add_card(self.edit_panel)

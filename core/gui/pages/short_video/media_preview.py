@@ -1637,9 +1637,6 @@ class MediaPreview(QWidget):
             parameter_error = "随机种子必须是整数"
         return {
             "shot_number": self.target.get("shot_number"),
-            "shot_id": self.target["shot_id"],
-            "storyboard_version_id": self.target["storyboard_version_id"],
-            "visible": self.chat_inputs(),
             "workflow_id": self.loaded_workflow_id,
             "workflow_name": self.workflows.currentText(),
             "workflow_hash": fingerprint(self.template.graph),
