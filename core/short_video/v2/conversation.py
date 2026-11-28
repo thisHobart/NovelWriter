@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import replace
 
 from core.common.cancellation import CancelToken, GenerationCancelled
 
@@ -22,6 +23,8 @@ from .conversation_context import (
 )
 from .conversation_store import ConversationStore, select_completed_turns
 from .feedback import TaskContext, TaskTracker, failure_feedback
+from .frame_agent import FrameAgent, frame_tools, tool_rules
+from .image_search import FRAME_ROLES, ProjectImageSearch
 from .llm import ScriptLLM
 from .models import (
     WorkspaceError,
@@ -82,6 +85,9 @@ class ConversationService:
         request_id: str | None = None,
         attachment: JsonObject | None = None,
         storyboard_edit: JsonObject | None = None,
+        frame_target: JsonObject | None = None,
+        video_inspection: JsonObject | None = None,
+        image_tools: bool = False,
     ) -> JsonObject:
         """attachment is what the current page attaches (see validate_attachment).
 
@@ -121,22 +127,28 @@ class ConversationService:
                 "entities": deepcopy(storyboard_edit.get("entities", [])),
                 "order": message.get("storyboard_reference", {}).get("shot_ids"),
             }
-        history = select_completed_turns(conversation["messages"])
-        context = build_conversation_context(
-            history + [message],
-            message["id"],
-            max_context_chars=self.max_context_chars,
-            attachment=attachment,
+        context = self._context(
+            conversation["messages"],
+            message,
+            attachment,
+            frame_target,
+            image_tools and not edit_check,
+            video_inspection=video_inspection is not None and not edit_check,
         )
         snapshot = {
             "history_message_ids": [m["id"] for m in context.messages[:-1]],
-            "context_hash": fingerprint(context.request),
+            "context_hash": fingerprint([context.request, context.tools])
+            if context.tools
+            else fingerprint(context.request),
         }
         for key in ("storyboard_reference", "storyboard_edit", "attached"):
             if key in message:
                 snapshot[key] = message[key]
         return {
             **({"edit_check": edit_check} if edit_check else {}),
+            **({"frame_target": deepcopy(frame_target)} if frame_target else {}),
+            **({"video_inspection": deepcopy(video_inspection)} if video_inspection else {}),
+            **({"tools": context.tools} if context.tools else {}),
             "stage": "chat",
             "model": self.model,
             "request_id": request_id or identity("request"),
@@ -155,6 +167,9 @@ class ConversationService:
         user_text: str,
         *,
         attachment: JsonObject | None = None,
+        frame_target: JsonObject | None = None,
+        video_inspection: JsonObject | None = None,
+        image_tools: bool = False,
     ) -> ConversationContext:
         """The request sending user_text would make now; nothing is saved or sent.
 
@@ -165,12 +180,39 @@ class ConversationService:
         if attachment is not None:
             attachment = validate_attachment(attachment)
         message = current_message(user_text if user_text.strip() else PREVIEW_QUESTION, attachment)
-        return build_conversation_context(
+        return self._context(
+            messages,
+            message,
+            attachment,
+            frame_target,
+            image_tools,
+            video_inspection=video_inspection is not None,
+        )
+
+    def _context(
+        self,
+        messages: list[JsonObject],
+        message: JsonObject,
+        attachment: JsonObject | None,
+        frame_target: JsonObject | None,
+        image_tools: bool,
+        *,
+        video_inspection: bool = False,
+    ) -> ConversationContext:
+        roles = [role for role in FRAME_ROLES if frame_target and role in frame_target["slots"]]
+        tools = (
+            frame_tools(roles, video_inspection=video_inspection)
+            if image_tools or roles or video_inspection
+            else []
+        )
+        context = build_conversation_context(
             select_completed_turns(messages) + [message],
             message["id"],
             max_context_chars=self.max_context_chars,
             attachment=attachment,
+            tool_instructions=tool_rules(bool(roles), video_inspection) if tools else "",
         )
+        return replace(context, tools=tools) if tools else context
 
     def execute(
         self,
@@ -179,6 +221,7 @@ class ConversationService:
         token: CancelToken | None = None,
         report: ProgressReporter | None = None,
         on_context: Callable[[TaskContext], None] | None = None,
+        on_tool_event: Callable[[JsonObject], None] | None = None,
     ) -> JsonObject:
         token = token or CancelToken()
         report = report or (lambda *args: None)
@@ -196,6 +239,7 @@ class ConversationService:
                 snapshot={
                     "model": command["model"],
                     "context_snapshot": command["context_snapshot"],
+                    **({"tools": command["tools"]} if command.get("tools") else {}),
                 },
             )
             if not created:
@@ -256,7 +300,30 @@ class ConversationService:
                 token.raise_if_cancelled()
                 report("等待 LLM 回复", -1)
                 phase("等待回复")
-                response = send(command["messages"])
+                card = None
+                if command.get("tools"):
+
+                    def emit(event: JsonObject) -> None:
+                        if on_tool_event:
+                            on_tool_event(
+                                {
+                                    **event,
+                                    "project": self.repository.output_dir,
+                                    "conversation_id": command["conversation_id"],
+                                    "request_id": command["request_id"],
+                                }
+                            )
+
+                    agent = FrameAgent(
+                        ProjectImageSearch(self.repository.output_dir),
+                        command.get("frame_target"),
+                        token,
+                        emit,
+                        video_inspection=command.get("video_inspection"),
+                    )
+                    response, card = agent.run(send, command["messages"], command["tools"])
+                else:
+                    response = send(command["messages"])
                 require(bool(response.strip()), "INVALID_OUTPUT", "模型未返回有效回复")
                 check = command.get("edit_check")
                 passed, problems = (
@@ -285,7 +352,11 @@ class ConversationService:
 
                 phase("保存回复")
                 self.store.save_final_reply(
-                    command["conversation_id"], user_message["id"], response, status=status
+                    command["conversation_id"],
+                    user_message["id"],
+                    response,
+                    status=status,
+                    frame_card=card if status == "complete" else None,
                 )
                 reply_saved = True
                 phase("回复已保存", saved=True)
@@ -346,12 +417,20 @@ class ChatWork(TaskTracker):
         *,
         token: CancelToken | None = None,
         transport: TextTransport | None = None,
+        on_tool_event: Callable[[JsonObject], None] | None = None,
     ) -> None:
         super().__init__("AI 回复", target="当前会话")
         self.output_dir, self.command = repository.output_dir, deepcopy(command)
         self.token, self.transport = token or CancelToken(), transport
+        self.on_tool_event = on_tool_event
 
     def __call__(self, report: ProgressReporter) -> JsonObject:
         return ConversationService(
             ProjectRepository(self.output_dir), self.command["model"], transport=self.transport
-        ).execute(self.command, token=self.token, report=report, on_context=self.accept_context)
+        ).execute(
+            self.command,
+            token=self.token,
+            report=report,
+            on_context=self.accept_context,
+            on_tool_event=self.on_tool_event,
+        )

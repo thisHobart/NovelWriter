@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
-from pathlib import Path
+from itertools import count
+from pathlib import Path, PureWindowsPath
 from typing import Any
+
+from core.utils.combine import sanitize_filename
 
 from .contracts import JsonObject, OperationParameters, OperationResult, SourceRange
 from .models import WorkspaceError, default_config, fingerprint, require, text
@@ -16,6 +19,19 @@ from .source import (
     source_content,
     source_references,
 )
+
+
+def create_project_directory(parent: Path, title: str) -> Path:
+    """Reserve a fresh directory even when several projects use the same parent and title."""
+    name = sanitize_filename("".join(char for char in title if char.isprintable())).strip(" ._")
+    name = name if name and not PureWindowsPath(name).is_reserved() else f"项目-{name or '新项目'}"
+    directory = parent / name
+    for suffix in count(2):
+        try:
+            directory.mkdir()
+            return directory
+        except FileExistsError:
+            directory = parent / f"{name}-{suffix}"
 
 
 class ProjectService:

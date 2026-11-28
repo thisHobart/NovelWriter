@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .contracts import JsonObject
-from .models import encode, require
+from .models import WorkspaceError, encode, require
 from .storage import atomic_write_text
 
 WORKFLOW_DIRECTORY = Path(__file__).with_name("workflows")
@@ -311,7 +311,8 @@ class VideoWorkflow:
                 "请选择一张角色参考图",
             )
             return self
-        require(bool(node_ids), "INVALID_INPUT", "请至少选择一张参考图、首帧或尾帧图片")
+        if self.kind != H3_MOTION_KIND:
+            require(bool(node_ids), "INVALID_INPUT", "请至少选择一张参考图、首帧或尾帧图片")
         selected = set(node_ids)
         require(
             len(selected) == len(node_ids)
@@ -320,11 +321,17 @@ class VideoWorkflow:
             "选择了当前工作流不存在的图片输入",
         )
         if self.kind == H3_MOTION_KIND:
-            require(
-                all(image.node_id in selected for image in self.image_inputs if image.role != "reference"),
-                "INVALID_INPUT",
-                "请选择首帧和尾帧图片",
-            )
+            missing = [
+                image.label
+                for image in self.image_inputs
+                if image.role != "reference" and image.node_id not in selected
+            ]
+            if missing:
+                raise WorkspaceError(
+                    "INVALID_INPUT",
+                    "请选择首帧和尾帧图片",
+                    details={"missing_slots": missing},
+                )
         graph = deepcopy(self.graph)
         inputs = graph[self.generator_node]["inputs"]
         for name in list(inputs):

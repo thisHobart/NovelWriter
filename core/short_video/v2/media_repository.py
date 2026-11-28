@@ -55,11 +55,44 @@ class MediaRepository:
                 temporary.unlink()
         return destination
 
-    def import_image(self, path: str | Path, *, source: JsonObject | None = None) -> JsonObject:
+    def import_image(
+        self,
+        path: str | Path,
+        *,
+        source: JsonObject | None = None,
+        image_id: str | None = None,
+        expected_hash: str | None = None,
+    ) -> JsonObject:
         """Manual UI and future image workflows share this completed-file import contract."""
         path = Path(path)
-        data = path.read_bytes()
-        return self.save_image(data, name=path.name, source=source)
+        image_id = self._image_id(image_id)
+        folder = self.resolve("images")
+        folder.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        temporary = None
+        try:
+            with path.open("rb") as incoming:
+                suffix = image_suffix(incoming.read(12))
+                incoming.seek(0)
+                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as outgoing:
+                    temporary = Path(outgoing.name)
+                    for chunk in iter(lambda: incoming.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                        outgoing.write(chunk)
+                    outgoing.flush()
+                    os.fsync(outgoing.fileno())
+            sha = digest.hexdigest()
+            require(
+                expected_hash is None or expected_hash == sha,
+                "STALE_INPUT",
+                "图片正在修改，请稍后同步",
+            )
+            relative_path = f"images/{image_id}{suffix}"
+            os.replace(temporary, self.resolve(relative_path))
+            return self._image_record(image_id, relative_path, path.name, sha, source)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     def save_image(
         self,
@@ -70,19 +103,31 @@ class MediaRepository:
         image_id: str | None = None,
     ) -> JsonObject:
         suffix = image_suffix(data)
+        image_id = self._image_id(image_id)
+        relative_path = f"images/{image_id}{suffix}"
+        self.write_file(relative_path, data)
+        return self._image_record(
+            image_id, relative_path, name, hashlib.sha256(data).hexdigest(), source
+        )
+
+    @staticmethod
+    def _image_id(image_id: str | None) -> str:
         image_id = image_id or uuid4().hex
         require(
             len(image_id) == 32 and all(c in "0123456789abcdef" for c in image_id),
             "INVALID_INPUT",
             "图片编号无效",
         )
-        relative_path = f"images/{image_id}{suffix}"
-        self.write_file(relative_path, data)
+        return image_id
+
+    def _image_record(
+        self, image_id: str, relative_path: str, name: str, sha: str, source: JsonObject | None
+    ) -> JsonObject:
         record = {
             "image_id": image_id,
             "name": name,
             "relative_path": relative_path,
-            "sha256": hashlib.sha256(data).hexdigest(),
+            "sha256": sha,
             "created_at": timestamp(),
             "source": source if source is not None else {"kind": "manual"},
         }
@@ -137,7 +182,9 @@ class MediaRepository:
             destination.parent.mkdir(parents=True, exist_ok=True)
             temporary = None
             try:
-                with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output_file:
+                with tempfile.NamedTemporaryFile(
+                    dir=destination.parent, delete=False
+                ) as output_file:
                     temporary = Path(output_file.name)
                     while chunk := input_file.read(1024 * 1024):
                         digest.update(chunk)

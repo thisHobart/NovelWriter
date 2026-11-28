@@ -229,6 +229,7 @@ class ConversationStore:
         *,
         status: Literal["complete", "cancelled"] = "complete",
         expected_revision: int | None = None,
+        frame_card: JsonObject | None = None,
     ) -> JsonObject:
         """The caller supplies only the final answer, never candidates or check feedback."""
         text(final_reply, "最终回复")
@@ -266,11 +267,29 @@ class ConversationStore:
                 "model_snapshot": deepcopy(user["model_snapshot"]),
                 "created_at": timestamp(),
             }
+            if frame_card is not None:
+                reply["frame_card"] = deepcopy(frame_card)
             user["status"] = status
             conversation["messages"].append(reply)
             return reply
 
         return self._update(conversation_id, append_reply, expected_revision)
+
+    def frame_card_applied(
+        self, conversation_id: str, message_id: str, bindings: JsonObject
+    ) -> None:
+        def mark(conversation: JsonObject) -> JsonObject:
+            message = next(
+                (row for row in conversation["messages"] if row["id"] == message_id), None
+            )
+            require(
+                message is not None and "frame_card" in message, "STALE_INPUT", "找不到查图方案"
+            )
+            card = message["frame_card"]
+            card.update(state="applied", bindings=deepcopy(bindings))
+            return message
+
+        self._update(conversation_id, mark, None)
 
     def finish_without_reply(
         self,

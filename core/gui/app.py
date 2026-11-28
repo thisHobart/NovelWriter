@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
 from core.gui import theme
@@ -23,11 +24,19 @@ def _pick_ui_font() -> QFont:
 
 
 def create_app(argv: list[str] | None = None) -> tuple[QApplication, MainWindow]:
+    if sys.platform == "win32":
+        from ctypes import windll
+
+        # 给源码启动和打包版使用同一个任务栏应用标识。
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID("NovelWriter.Desktop")
+
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(argv if argv is not None else sys.argv)
     install_parameter_wheel_guard(app)
     app.setApplicationName("NovelWriter")
+    icon_path = Path(__file__).resolve().parent / "assets" / "novelwriter.ico"
+    app.setWindowIcon(QIcon(str(icon_path)))
     app.setFont(_pick_ui_font())
     app.setStyleSheet(theme.build_qss())
     window = MainWindow()

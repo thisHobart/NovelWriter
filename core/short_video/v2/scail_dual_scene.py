@@ -12,7 +12,7 @@ from .media_workflows import (
     WorkflowParameter,
     output_dependencies,
 )
-from .models import require
+from .models import WorkspaceError, require
 
 FPS = 24
 VIDEO = "417"
@@ -25,8 +25,16 @@ PREFIX = "shot_0_"
 
 class DualSceneWorkflow(VideoWorkflow):
     def prepare_image_inputs(self, node_ids: list[str]) -> VideoWorkflow:
-        require(sorted(node_ids) == sorted(slot.node_id for slot in self.image_inputs),
-                "INVALID_INPUT", "请选择两张角色参考图和一张场景参考图")
+        if sorted(node_ids) != sorted(slot.node_id for slot in self.image_inputs):
+            raise WorkspaceError(
+                "INVALID_INPUT",
+                "请选择两张角色参考图和一张场景参考图",
+                details={
+                    "missing_slots": [
+                        slot.label for slot in self.image_inputs if slot.node_id not in node_ids
+                    ]
+                },
+            )
         return self
 
     def bind(

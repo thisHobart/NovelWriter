@@ -7,6 +7,7 @@ import random
 import time
 from collections.abc import Callable
 from email.utils import parsedate_to_datetime
+from typing import TypeVar
 from uuid import uuid4
 
 import httpx
@@ -17,11 +18,12 @@ from core.common.cancellation import CancelToken
 
 from .contracts import JsonObject, ModelRequest, RequestRecorder, TextTransport
 from .llm_trace import enabled, endpoint_label, trace_event
-from .models import WorkspaceError, require
+from .models import WorkspaceError, encode, require
 
 NETWORK_MAX_RETRIES = 2
 MAX_RETRY_WAIT = 60.0
 RetryReporter = Callable[[Exception, int, int, float], None]
+Reply = TypeVar("Reply", str, JsonObject)
 
 
 def retry_delay(error: Exception, attempt: int) -> float | None:
@@ -62,6 +64,15 @@ class RecordingError(RuntimeError):
     """A failed durable write must never trigger another paid request."""
 
 
+def recorded_prompt(prompt: ModelRequest) -> ModelRequest:
+    if isinstance(prompt, str):
+        return prompt
+    return [
+        {key: value for key, value in message.items() if key != "reasoning_content"}
+        for message in prompt
+    ]
+
+
 def _valid_message(message: object) -> bool:
     if not isinstance(message, dict) or message.get("role") not in ("system", "user", "assistant"):
         return False
@@ -97,6 +108,7 @@ class ScriptLLM:
         record: RequestRecorder | None = None,
         transport: TextTransport | None = None,
         network_retries: int | None = None,
+        request_timeout: float | None = None,
         before_request: Callable[[], None] | None = None,
         on_retry: RetryReporter | None = None,
         purpose: str = "generation",
@@ -119,6 +131,7 @@ class ScriptLLM:
         )
         self.before_request = before_request or (lambda: None)
         self.on_retry = on_retry
+        self.request_timeout = request_timeout
 
     def __call__(self, prompt: ModelRequest) -> str:
         """A plain prompt or role/content messages, including optional user image parts."""
@@ -137,11 +150,27 @@ class ScriptLLM:
                 if isinstance(message["content"], list)
                 for part in message["content"]
             )
+        return self._send(prompt, lambda: self._request(prompt), has_images=has_images)
+
+    def with_tools(self, messages: list[JsonObject], tools: list[JsonObject]) -> JsonObject:
+        """Return the chat message, including function calls when the model requests them."""
+
+        def request() -> JsonObject:
+            if self.transport is not None:
+                value = self.transport(messages)
+                return {"role": "assistant", "content": value}
+            return self._completion(messages, tools=tools)
+
+        return self._send(messages, request)
+
+    def _send(
+        self, prompt: ModelRequest, request: Callable[[], Reply], *, has_images: bool = False
+    ) -> Reply:
         for attempt in range(self.network_retries + 1):
             self.token.raise_if_cancelled()
             self.before_request()
             try:
-                response = self._request(prompt)
+                response = request()
             except Exception as exc:
                 self.trace(
                     "API_ERROR",
@@ -176,7 +205,14 @@ class ScriptLLM:
                     self.on_retry(exc, attempt + 1, self.network_retries, delay)
                 self._wait(delay)
                 continue
-            self._record(prompt, response, None)
+            recorded = (
+                response
+                if isinstance(response, str)
+                else encode(
+                    {key: value for key, value in response.items() if key != "reasoning_content"}
+                )
+            )
+            self._record(prompt, recorded, None)
             return response
         raise AssertionError("unreachable")
 
@@ -195,7 +231,7 @@ class ScriptLLM:
 
     def _record(self, prompt: ModelRequest, response: str, error: str | None) -> None:
         try:
-            self.record(prompt, response, error)
+            self.record(recorded_prompt(prompt), response, error)
         except OSError as exc:
             raise RecordingError("运行记录保存失败，停止后续模型请求；已有项目文件保留") from exc
 
@@ -208,52 +244,73 @@ class ScriptLLM:
                 "RESPONSE", response, transport="injected", response_type=type(response).__name__
             )
         else:
-            if self.purpose == "review":
-                from .service_settings import get_review_config
-
-                config = get_review_config(self.model)
-            else:
-                config = api_providers.get_config(self.model)
-            self.trace_secrets = (config.api_key,)
-            options = api_providers.request_options(self.model)
-            self.trace(
-                "REQUEST",
-                prompt,
-                endpoint=endpoint_label(config.base_url),
-                model=config.model,
-                message_roles=[message["role"] for message in messages],
-                max_tokens=8192,
-                temperature=0.7,
-                extra_body=options,
-            )
-
-            async def request() -> str:
-                async with api_providers.AsyncOpenAI(
-                    api_key=config.api_key,
-                    base_url=config.base_url,
-                    max_retries=0,  # This layer owns observable, cancellable network retries.
-                ) as client:
-                    result = await client.chat.completions.create(
-                        model=config.model,
-                        messages=messages,
-                        max_tokens=8192,
-                        temperature=0.7,
-                        extra_body=options,
-                    )
-                    choice = result.choices[0]
-                    if enabled():
-                        usage = getattr(result, "usage", None)
-                        self.trace(
-                            "RESPONSE",
-                            choice.message.content,
-                            model=getattr(result, "model", config.model),
-                            finish_reason=getattr(choice, "finish_reason", None),
-                            usage=usage.model_dump() if usage is not None else None,
-                            refusal=getattr(choice.message, "refusal", None),
-                        )
-                    return choice.message.content
-
-            response = asyncio.run(request())
+            response = self._completion(messages, trace_prompt=prompt)["content"]
         if not isinstance(response, str):
             raise WorkspaceError("INVALID_OUTPUT", "模型未返回文字")
         return response
+
+    def _completion(
+        self,
+        messages: list[JsonObject],
+        *,
+        tools: list[JsonObject] | None = None,
+        trace_prompt: ModelRequest | None = None,
+    ) -> JsonObject:
+        if self.purpose == "review":
+            from .service_settings import get_review_config
+
+            config = get_review_config(self.model)
+        else:
+            config = api_providers.get_config(self.model)
+        self.trace_secrets = (config.api_key,)
+        options = api_providers.request_options(self.model)
+        self.trace(
+            "REQUEST",
+            recorded_prompt(messages if trace_prompt is None else trace_prompt),
+            endpoint=endpoint_label(config.base_url),
+            model=config.model,
+            message_roles=[message["role"] for message in messages],
+            max_tokens=8192,
+            temperature=0.7,
+            extra_body=options,
+            **({"tools": tools} if tools else {}),
+        )
+
+        async def request() -> JsonObject:
+            async with api_providers.AsyncOpenAI(
+                api_key=config.api_key,
+                base_url=config.base_url,
+                max_retries=0,
+                **({"timeout": self.request_timeout} if self.request_timeout is not None else {}),
+            ) as client:
+                result = await client.chat.completions.create(
+                    model=config.model,
+                    messages=messages,
+                    max_tokens=8192,
+                    temperature=0.7,
+                    extra_body=options,
+                    **({"tools": tools} if tools else {}),
+                )
+            choice = result.choices[0]
+            message = {"role": "assistant", "content": choice.message.content}
+            if tools is not None and getattr(choice.message, "tool_calls", None):
+                message["tool_calls"] = [
+                    call.model_dump(include={"id", "type", "function"})
+                    for call in choice.message.tool_calls
+                ]
+                reasoning = getattr(choice.message, "reasoning_content", None)
+                if isinstance(reasoning, str) and reasoning:
+                    message["reasoning_content"] = reasoning
+            if enabled():
+                usage = getattr(result, "usage", None)
+                self.trace(
+                    "RESPONSE",
+                    choice.message.content,
+                    model=getattr(result, "model", config.model),
+                    finish_reason=getattr(choice, "finish_reason", None),
+                    usage=usage.model_dump() if usage is not None else None,
+                    refusal=getattr(choice.message, "refusal", None),
+                )
+            return message
+
+        return asyncio.run(request())

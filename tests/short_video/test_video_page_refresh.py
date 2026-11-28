@@ -4,6 +4,7 @@ and the chat stream is redrawn only when what it shows has changed."""
 import os
 import threading
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -12,6 +13,8 @@ from test_shot_assets import scenario  # noqa: F401
 from test_video_v2_repository import novel, project, prompt_project  # noqa: F401
 
 from core.short_video.v2 import conversation
+from core.short_video.v2.image_search import save_search_settings, search_settings
+from core.short_video.v2.media_repository import MediaRepository
 from core.short_video.v2.models import fingerprint
 from core.short_video.v2.project_service import ProjectService
 from core.short_video.v2.repository import ProjectRepository, shared_project_reads
@@ -99,7 +102,7 @@ def test_new_project_saves_its_name_before_the_first_article(ui, tmp_path, monke
     workbench = ui.workbench
     folder = tmp_path / "新目录"
     folder.mkdir()
-    candidate = ProjectRepository(folder)
+    candidate = ProjectRepository(folder / "白猫短剧")
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(folder))
     monkeypatch.setattr(QDialog, "exec", lambda _: QDialog.Rejected)
     workbench.new_project()
@@ -108,7 +111,7 @@ def test_new_project_saves_its_name_before_the_first_article(ui, tmp_path, monke
 
     def enter_name(dialog):
         name = dialog.findChild(QLineEdit)
-        assert name.text() == folder.name
+        assert name.text() == "新项目"
         save = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Save)
         name.setText("   ")
         assert not save.isEnabled()
@@ -123,8 +126,48 @@ def test_new_project_saves_its_name_before_the_first_article(ui, tmp_path, monke
     assert not candidate.load()["current"]
     workbench.source.article.setPlainText("白猫走进小巷。")
     assert workbench.source.save()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: candidate.output_dir)
     workbench.browse_project()
     assert ProjectService(candidate).title() == workbench.project_button.text() == "白猫短剧"
+
+
+def test_two_new_projects_in_one_parent_have_separate_image_libraries(ui, tmp_path, monkeypatch):
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QFileDialog
+
+    workspace = ui.workbench
+    parent = tmp_path / "projects"
+    parent.mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(parent))
+    monkeypatch.setattr(workspace, "ask_project_title", lambda *_: "短剧")
+
+    workspace.new_project()
+    first = Path(workspace.output_dir)
+    library = MediaRepository(first)
+    assert library.resolve("images").is_dir()
+    incoming = tmp_path / "素材"
+    incoming.mkdir()
+    path = tmp_path / "第一部.png"
+    image = QImage(8, 8, QImage.Format_RGB32)
+    image.fill(0x2266AA)
+    assert image.save(str(path))
+    saved = library.import_image(path)
+    save_search_settings(library, str(incoming), False)
+
+    workspace.new_project()
+    second = Path(workspace.output_dir)
+    second_library = MediaRepository(second)
+    assert (first, second) == (parent / "短剧", parent / "短剧-2")
+    assert ProjectRepository(first).load()["project_id"] != workspace.repository.load()["project_id"]
+    assert second_library.resolve("images").is_dir()
+    assert second_library.images() == []
+    assert search_settings(second_library) == {"directory": "", "visual": False}
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(first))
+    workspace.browse_project()
+    assert Path(workspace.output_dir) == first
+    assert MediaRepository(workspace.output_dir).images() == [saved]
+    assert search_settings(MediaRepository(workspace.output_dir))["directory"] == str(incoming)
 
 
 def test_rename_project_preserves_content_and_unsaved_edits(ui, monkeypatch):

@@ -3,7 +3,9 @@
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
+icon_path = Path(SPECPATH) / "core/gui/assets/novelwriter.ico"
 datas, binaries, hiddenimports = collect_all("llm_backends")
+datas += [(str(icon_path), "core/gui/assets")]
 datas += [(str(Path(SPECPATH) / "core/short_video/v2/skills/short-video-content-storyboard/SKILL.md"),
            "core/short_video/v2/skills/short-video-content-storyboard")]
 datas += [(str(Path(SPECPATH) / "core/short_video/v2/workflows/minimax_h3_reference.json"),
@@ -42,5 +44,6 @@ exe = EXE(
     upx=False,
     runtime_tmpdir=None,
     console=False,
+    icon=str(icon_path),
     disable_windowed_traceback=False,
 )

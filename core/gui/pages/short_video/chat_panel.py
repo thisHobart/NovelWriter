@@ -31,6 +31,7 @@ from core.short_video.v2.storyboard_edits import display_text
 
 from .chat_attachments import ChatOffer, chat_attachment, chat_offer
 from .chat_stream import AiMessage, MessageStream, TypingLine, UserMessage
+from .frame_search_card import FrameSearchCard
 from .request_preview import RequestPreviewDialog, context_hint
 from .shot_edit_panel import ShotEditPanel, earlier_card
 from .ui_helpers import create_action_button
@@ -172,9 +173,14 @@ class FocusFrame(QObject):
 
 
 class ChatPanel(QWidget):
+    tool_event = Signal(object)
+
     def __init__(self, workbench: Workbench) -> None:
         super().__init__()
         self.workbench, self.conversation_id = workbench, None
+        self.live_frame_card: JsonObject | None = None
+        self.frame_cards: dict[str, FrameSearchCard] = {}
+        self.tool_event.connect(self.show_tool_event, Qt.QueuedConnection)
         self.setObjectName("chatPanel")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setStyleSheet(PANEL_STYLE)
@@ -318,7 +324,14 @@ class ChatPanel(QWidget):
         """The request a send would make now with what is typed so far, and if it attaches."""
         question = self.input.toPlainText()
         attachment = self.selected_attachment(question)
-        context = self.service().preview(self.conversation_id, question, attachment=attachment)
+        context = self.service().preview(
+            self.conversation_id,
+            question,
+            attachment=attachment,
+            frame_target=self.frame_target(attachment),
+            video_inspection=self.video_inspection(attachment),
+            image_tools=attachment is not None,
+        )
         return context, attachment is not None
 
     def update_context_hint(self) -> None:
@@ -343,7 +356,7 @@ class ChatPanel(QWidget):
     def refresh_reference(self) -> None:
         """The chip follows the page on screen: what it offers, and whether you detached it."""
         self.hint_timer.start()
-        if (self.edit_panel.page() is not None) != self.rendered_with_page:
+        if self.frame_cards or (self.edit_panel.page() is not None) != self.rendered_with_page:
             self.render_messages(self.current_messages)
         self.edit_panel.update_from(self.current_messages)
         offer = chat_offer(self.shown_page())
@@ -355,9 +368,7 @@ class ChatPanel(QWidget):
         self.attach_shot.setChecked(offer.key not in self.detached)
         self.attach_shot.blockSignals(False)
         self.attach_shot.show_offer(offer)
-        self.preview_context_button.setVisible(
-            bool(offer.label) and offer.key not in self.detached
-        )
+        self.preview_context_button.setVisible(bool(offer.label) and offer.key not in self.detached)
 
     def attach_toggled(self, checked: bool) -> None:
         offer = chat_offer(self.shown_page())
@@ -375,6 +386,16 @@ class ChatPanel(QWidget):
         if offer is None or offer.key in self.detached:
             return None
         return chat_attachment(self.workbench, page, question)
+
+    def frame_target(self, attachment: JsonObject | None) -> JsonObject | None:
+        if attachment and attachment["page"] == "shot_video" and self.workbench.showing_shot_tab():
+            return self.workbench.specs.media.frame_target()
+        return None
+
+    def video_inspection(self, attachment: JsonObject | None) -> JsonObject | None:
+        if attachment and attachment["page"] == "shot_video" and self.workbench.showing_shot_tab():
+            return self.workbench.specs.media.video_inspection()
+        return None
 
     def preview_context(self) -> None:
         """Everything the next send gives the AI: rules (folded), past turns, this message."""
@@ -489,6 +510,60 @@ class ChatPanel(QWidget):
             },
         }
 
+    def show_tool_event(self, event: JsonObject) -> None:
+        work = self.workbench.tasks.works.get("text")
+        if (
+            isinstance(work, ChatWork)
+            and not work.token.cancelled
+            and work.command["request_id"] == event["request_id"]
+            and self.workbench.output_dir == event["project"]
+        ):
+            self.live_frame_card = event
+            if self.conversation_id == event["conversation_id"]:
+                self.render_messages(self.current_messages)
+
+    def visible_frame_target(self) -> tuple | None:
+        if not self.workbench.showing_shot_tab():
+            return None
+        media = self.workbench.specs.media
+        return (
+            media.target.get("shot_id"),
+            media.target.get("storyboard_version_id"),
+            media.loaded_workflow_id,
+        )
+
+    def apply_frame_card(self, conversation_id: str, message_id: str, bindings: JsonObject) -> None:
+        require(
+            self.conversation_id == conversation_id and self.workbench.showing_shot_tab(),
+            "STALE_INPUT",
+            "请回到原会话和镜头后应用",
+        )
+        store = self.service().store
+        messages = store.get(conversation_id)["messages"]
+        message = next((row for row in messages if row["id"] == message_id), {})
+        card = message.get("frame_card", {})
+        if card.get("state") == "applied":
+            self.refresh()
+            return
+        require(
+            card.get("state") == "ready"
+            and bindings.keys() == card["bindings"].keys()
+            and all(
+                any(image["image_id"] == image_id for image in card["candidates"][role])
+                for role, image_id in bindings.items()
+            ),
+            "STALE_INPUT",
+            "请选择有效的首尾帧候选",
+        )
+        self.workbench.specs.media.set_shot_frames(card["target"], bindings)
+        try:
+            store.frame_card_applied(conversation_id, message_id, bindings)
+        except (OSError, WorkspaceError) as exc:
+            raise WorkspaceError(
+                "SAVE_FAILED", "首尾帧已保存，聊天卡片状态未保存，可再次点击应用"
+            ) from exc
+        self.refresh()
+
     def render_messages(self, messages: Sequence[JsonObject]) -> None:
         bar = self.messages.verticalScrollBar()
         follow = self.messages.at_end() or not self.messages.items
@@ -497,12 +572,28 @@ class ChatPanel(QWidget):
         self.rendered_with_page = page is not None
         shots = page.editor.draft_snapshot()["shots"] if page else None
         typing = self.chatting() and (not messages or messages[-1]["role"] == "user")
+        live = self.live_frame_card if typing else None
+        if live:
+            work = self.workbench.tasks.works.get("text")
+            if (
+                not isinstance(work, ChatWork)
+                or live["conversation_id"] != self.conversation_id
+                or live["request_id"] != work.command["request_id"]
+                or work.token.cancelled
+            ):
+                live = None
+        visible_target = (
+            self.visible_frame_target() if any(m.get("frame_card") for m in messages) else None
+        )
         # Bubbles, cards under replies and 「正在回复…」 depend only on these; when none
         # changed, the stream already shows them and keeps its scroll position.
-        drawn_from = fingerprint([self.conversation_id, list(messages), shots, typing])
+        drawn_from = fingerprint(
+            [self.conversation_id, list(messages), shots, typing, live, visible_target]
+        )
         if drawn_from == self.drawn_from:
             return
         self.drawn_from = drawn_from
+        previous_cards, self.frame_cards = self.frame_cards, {}
         self.messages.clear(keep=self.edit_panel)
         for index, message in enumerate(messages):
             if message["role"] == "user":
@@ -515,6 +606,24 @@ class ChatPanel(QWidget):
                 self.messages.add(UserMessage(message["content"], tag))
                 continue
             reply = AiMessage(display_text(message["content"]))
+            if card := message.get("frame_card"):
+                target = card["target"]
+                location = (
+                    (target["shot_id"], target["storyboard_version_id"], target["workflow_id"])
+                    if target else None
+                )
+                previous = previous_cards.get(message["id"])
+                frame_card = FrameSearchCard(
+                    self.workbench.output_dir,
+                    card,
+                    enabled=location is not None and visible_target == location,
+                    apply=lambda bindings, cid=self.conversation_id, mid=message["id"]: (
+                        self.apply_frame_card(cid, mid, bindings)
+                    ),
+                    choices=previous.selections if previous and card["state"] == "ready" else None,
+                )
+                self.frame_cards[message["id"]] = frame_card
+                reply.add_card(frame_card)
             if shots is not None and message["status"] == "complete":
                 if index == len(messages) - 1:
                     reply.add_card(self.edit_panel)
@@ -524,7 +633,9 @@ class ChatPanel(QWidget):
                         reply.add_card(card)
             self.messages.add(reply)
         if typing:
-            self.messages.add(TypingLine())
+            self.messages.add(
+                FrameSearchCard(self.workbench.output_dir, live) if live else TypingLine()
+            )
         self.messages.sync_content_height()
         self.messages.scroll_to(None if follow else position)
 
@@ -555,9 +666,22 @@ class ChatPanel(QWidget):
         attachment = self.selected_attachment(question)
         if not self.conversation_id:
             self.create()
-        command = self.service().prepare(self.conversation_id, question, attachment=attachment)
+        self.live_frame_card = None
+        command = self.service().prepare(
+            self.conversation_id,
+            question,
+            attachment=attachment,
+            frame_target=self.frame_target(attachment),
+            video_inspection=self.video_inspection(attachment),
+            image_tools=attachment is not None,
+        )
         self.workbench.submit(
-            ChatWork(self.workbench.repository, command, transport=self.workbench.transport),
+            ChatWork(
+                self.workbench.repository,
+                command,
+                transport=self.workbench.transport,
+                on_tool_event=self.tool_event.emit,
+            ),
             self.send_button,
         )
         self.input.clear()

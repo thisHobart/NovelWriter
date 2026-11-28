@@ -42,8 +42,10 @@ from core.short_video.v2.feedback import (
     record_message,
     task_message,
 )
+from core.short_video.v2.image_generation import ImageGenerationWork
+from core.short_video.v2.media_repository import MediaRepository
 from core.short_video.v2.models import WorkspaceError, fingerprint, require
-from core.short_video.v2.project_service import ProjectService
+from core.short_video.v2.project_service import ProjectService, create_project_directory
 from core.short_video.v2.repository import ProjectRepository, shared_project_reads
 from core.short_video.v2.service_settings import (
     get_review_config,
@@ -57,6 +59,7 @@ from core.short_video.v2.workflow import WorkflowService, WorkspaceWork
 
 from .artifact_page import ArtifactPage
 from .chat_panel import ChatPanel
+from .image_search_settings import ImageSearchSync, add_image_search_settings
 from .prompt_page import PromptPage
 from .source_page import SourcePage
 from .task_channels import TaskChannels, status_text
@@ -100,6 +103,7 @@ class Workbench(QWidget):
         super().__init__()
         self.host, self.transport = host, None
         self.tasks = TaskChannels()
+        self.image_search_sync = ImageSearchSync(self)
         self.settings = QSettings("NovelWriter", "VideoWorkbench")
         # The model service used for text, remembered for the short video alone (not per
         # project); before one was ever chosen here, it starts as the novel's.
@@ -189,6 +193,7 @@ class Workbench(QWidget):
         self.storyboard.editor.changed.connect(self.chat.refresh_reference)
         self.right.currentChanged.connect(self.chat.refresh_reference)
         self.specs = PromptPage(self)
+        self.specs.media.image_imported.connect(self.image_search_sync.images_saved)
         self.add_page("video_prompts", self.specs)
         # The chat's attachment chip follows what the page on screen shows; a page that has
         # just been loaded is caught by refresh_shown.
@@ -214,15 +219,22 @@ class Workbench(QWidget):
         self.host.status.set_idle(f"输出目录 {self.output_dir}")
         self.navigate(self.last_page())
         self.refresh_all()
+        self.image_search_sync.start()
 
     def can_leave(self) -> bool:
         # The video area's latest typing is written to the project, not lost with the window.
         self.specs.media.remember_draft()
-        return self.resolve_edits()
+        resolved = self.resolve_edits()
+        if resolved:
+            self.image_search_sync.stop()
+        return resolved
 
     def can_close(self) -> bool:
         self.specs.media.remember_draft()
-        return self.resolve_edits()
+        resolved = self.resolve_edits()
+        if resolved:
+            self.image_search_sync.stop()
+        return resolved
 
     def cancel_selected(self, channel: str | None) -> None:
         """Stop the task picked in the status bar; the other channels keep running."""
@@ -402,6 +414,8 @@ class Workbench(QWidget):
         def done() -> None:
             self.tasks.finish(channel, work)
             self.refresh_all()
+            if isinstance(work, ImageGenerationWork):
+                self.image_search_sync.images_saved()
 
         task = self.tasks.runners[channel].run(
             work, pass_progress=True, cancel_token=work.token,
@@ -761,6 +775,7 @@ class Workbench(QWidget):
             QLabel("各服务商的接口地址、API 密钥和模型与小说创作共用，保存配置后立即生效；"
                    "短视频用哪个服务商单独记住，不影响小说创作。")
         )
+        add_image_search_settings(self, layout, dialog)
         create_action_button(
             "返回小说创作", lambda: (dialog.accept(), self.host.open_feature("novel")), layout, self
         )
@@ -771,15 +786,12 @@ class Workbench(QWidget):
 
     def new_project(self) -> None:
         require(not self.tasks.any_busy, "PROJECT_BUSY", "运行中无法切换项目")
-        path = QFileDialog.getExistingDirectory(self, "选择新项目目录", self.output_dir)
+        path = QFileDialog.getExistingDirectory(
+            self, "选择新项目的存放位置", str(Path(self.output_dir).parent)
+        )
         if not path:
             return
-        require(
-            not ProjectRepository(path).path.exists(),
-            "INVALID_INPUT",
-            "该目录已有项目，请使用打开项目",
-        )
-        title = self.ask_project_title(self, "新建项目", Path(path).name)
+        title = self.ask_project_title(self, "新建项目", "新项目")
         if title is not None:
             self.directory.setText(path)
             self.open_project(new_title=title)
@@ -796,20 +808,27 @@ class Workbench(QWidget):
         if not self.resolve_edits():
             self.directory.setText(self.output_dir)
             return
-        candidate = ProjectRepository(self.directory.text())
         try:
-            if new_title is None:
+            directory = Path(self.directory.text())
+            if new_title is not None:
+                directory = create_project_directory(directory, new_title)
+                candidate = ProjectRepository(directory)
+                MediaRepository(candidate.output_dir).resolve("images").mkdir(parents=True)
+                ProjectService(candidate).set_title(new_title, expected_revision=0)
+            else:
+                candidate = ProjectRepository(directory)
                 candidate.load()
                 ConversationService(candidate).recover()
                 from core.short_video.v2.image_generation import ImageGenerationService
 
                 ImageGenerationService(candidate).recover()
-            else:
-                ProjectService(candidate).set_title(new_title, expected_revision=0)
         except (WorkspaceError, OSError):
             self.directory.setText(self.output_dir)
             raise
         self.repository, self.output_dir = candidate, candidate.output_dir
+        self.directory.setText(self.output_dir)
+        self.image_search_sync.stop()
+        self.image_search_sync.show("")
         self.host.status.clear_tasks()
         self.settings.setValue("last_project", self.output_dir)
         self.chat.conversation_id = None
@@ -818,4 +837,5 @@ class Workbench(QWidget):
         self.refresh()
         self.navigate(self.last_page())
         self.refresh_all()
+        self.image_search_sync.start()
         self.notice("已打开项目" if new_title is None else "已创建项目")

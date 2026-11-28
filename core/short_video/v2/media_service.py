@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,8 +18,8 @@ from .comfy_mcp import ComfyMCPClient
 from .contracts import JsonObject, ProgressReporter
 from .feedback import TaskTracker, failure_feedback
 from .media_repository import MediaRepository
-from .media_workflows import MediaConfig, parse_video_workflow
-from .models import encode, fingerprint, require, timestamp
+from .media_workflows import MediaConfig, VideoWorkflow, parse_video_workflow
+from .models import WorkspaceError, encode, fingerprint, require, timestamp
 from .scail_dual_scene import DualSceneWorkflow
 
 
@@ -67,40 +69,15 @@ class MediaService:
         request_id: str | None = None,
         tracking_preview: bool = False,
     ) -> JsonObject:
-        config = MediaConfig.load(self.output_dir)
-        config.validate()
-        selected = config.selected(workflow_id)
-        template = parse_video_workflow(selected["graph"])
-        selected_images = {} if tracking_preview else {node: image for node, image in images.items() if image is not None}
-        if tracking_preview:
-            require(isinstance(template, DualSceneWorkflow), "INVALID_INPUT", "当前工作流不支持动作预览")
-        else:
-            template = template.prepare_image_inputs(list(selected_images))
-        driving_video = None
-        if template.driving_video_node is not None:
-            require(bool(driving_video_id), "INVALID_INPUT", f"请选择{template.driving_video_label}")
-            driving_video = self.repository.driving_video(driving_video_id)
-        # 在本地确认所有输入完整且参数类型正确，再进行外部上传与提交。
-        if tracking_preview:
-            template.bind_tracking_preview("validation", parameters or {}, driving_video=driving_video_id)
-        else:
-            template.bind(selected_images, prompt, "validation", parameters or {}, driving_video=driving_video_id)
-        for number in re.findall(r"<Picture\s+(\d+)>", prompt, flags=re.IGNORECASE):
-            require(
-                1 <= int(number) <= template.reference_count,
-                "INVALID_INPUT",
-                f"当前工作流连接 {template.reference_count} 张参考图片，提示词引用超出范围",
-            )
-        records = {}
-        for node_id, image_id in selected_images.items():
-            image = self.repository.image(image_id)
-            data = self.repository.resolve(image["relative_path"]).read_bytes()
-            require(
-                hashlib.sha256(data).hexdigest() == image["sha256"],
-                "INVALID_INPUT",
-                "图片已被修改，请重新导入",
-            )
-            records[node_id] = image
+        config, selected, template = self._workflow(workflow_id)
+        template, records, driving_video = self._validate_inputs(
+            template,
+            images,
+            prompt,
+            driving_video_id,
+            parameters or {},
+            tracking_preview=tracking_preview,
+        )
         return {
             "request_id": request_id or uuid4().hex,
             "base_url": config.base_url,
@@ -116,6 +93,141 @@ class MediaService:
             "workflow_hash": fingerprint(template.graph),
             "output_node": template.output_node,
         }
+
+    def _workflow(self, workflow_id: str | None) -> tuple[MediaConfig, JsonObject, VideoWorkflow]:
+        config = MediaConfig.load(self.output_dir)
+        config.validate()
+        selected = config.selected(workflow_id)
+        return config, selected, parse_video_workflow(selected["graph"])
+
+    def check_video_inputs(self, snapshot: JsonObject) -> JsonObject:
+        """Report local input problems using the same preflight that prepares a submission."""
+        issues: list[JsonObject] = []
+        for number in snapshot["binding_shifts"]:
+            issues.append({"field": "reference_mapping", "message": picture_binding_error(number)})
+        if snapshot["parameter_error"]:
+            issues.append({"field": "parameters", "message": snapshot["parameter_error"]})
+        workflow_name = snapshot["workflow_name"]
+        try:
+            _, selected, template = self._workflow(snapshot["workflow_id"])
+            require(
+                fingerprint(template.graph) == snapshot["workflow_hash"],
+                "STALE_INPUT",
+                "视频工作流已更新，请刷新镜头后重新检查",
+            )
+        except (OSError, ValueError) as exc:
+            message = str(exc) if isinstance(exc, WorkspaceError) else "当前视频工作流配置无法读取"
+            issues.append({"field": "workflow", "message": message})
+        else:
+            workflow_name = selected["name"]
+            self._validate_inputs(
+                template,
+                snapshot["images"],
+                snapshot["prompt"],
+                snapshot["driving_video_id"],
+                snapshot["parameters"],
+                issues=issues,
+            )
+            labels = {slot["node"]: slot["label"] for slot in snapshot["image_slots"]}
+            for issue in issues:
+                if issue.get("node") in labels:
+                    issue["slot"] = labels[issue.pop("node")]
+        return {"ready": not issues, "workflow": workflow_name, "issues": issues}
+
+    def _validate_inputs(
+        self,
+        template: VideoWorkflow,
+        images: dict[str, str | None],
+        prompt: str,
+        driving_video_id: str | None,
+        parameters: JsonObject,
+        *,
+        tracking_preview: bool = False,
+        issues: list[JsonObject] | None = None,
+    ) -> tuple[VideoWorkflow, JsonObject, JsonObject | None]:
+        @contextmanager
+        def check(field: str, fallback: str, **location: str) -> Iterator[None]:
+            try:
+                yield
+            except (OSError, ValueError) as exc:
+                if issues is None:
+                    raise
+                message = str(exc) if isinstance(exc, WorkspaceError) else fallback
+                details = exc.details if isinstance(exc, WorkspaceError) else {}
+                issues.append({"field": field, "message": message, **details, **location})
+
+        selected_images = (
+            {}
+            if tracking_preview
+            else {node: image for node, image in images.items() if image is not None}
+        )
+        prepared = None
+        with check("image_slots", "工作流图片槽位配置无效"):
+            if tracking_preview:
+                require(
+                    isinstance(template, DualSceneWorkflow),
+                    "INVALID_INPUT",
+                    "当前工作流不支持动作预览",
+                )
+                prepared = template
+            else:
+                prepared = template.prepare_image_inputs(list(selected_images))
+        driving_video = None
+        if template.driving_video_node is not None:
+            label = template.driving_video_label
+            with check("driving_video", f"{label}不可用，请重新导入"):
+                require(bool(driving_video_id), "INVALID_INPUT", f"请选择{label}")
+                record = self.repository.driving_video(driving_video_id)
+                require(
+                    self.repository.resolve(record["relative_path"]).is_file(),
+                    "INVALID_INPUT",
+                    f"{label}文件已移除，请重新导入",
+                )
+                driving_video = record
+        # 在本地确认所有输入完整且参数类型正确，再进行外部上传与提交。
+        if tracking_preview:
+            prepared.bind_tracking_preview("validation", parameters, driving_video=driving_video_id)
+        else:
+            with check("prompt", "视频提示词或工作流参数无效"):
+                require(bool(prompt.strip()), "INVALID_INPUT", "请填写视频提示词")
+                if prepared is not None:
+                    # The missing video is already reported above.
+                    prepared.bind(
+                        selected_images,
+                        prompt,
+                        "validation",
+                        parameters,
+                        driving_video=driving_video_id or "validation",
+                    )
+        reference_count = (
+            prepared.reference_count
+            if prepared is not None
+            else sum(
+                slot.role == "reference" and slot.node_id in selected_images
+                for slot in template.image_inputs
+            )
+        )
+        for number in re.findall(r"<Picture\s+(\d+)>", prompt, flags=re.IGNORECASE):
+            with check("picture_reference", "提示词中的参考图编号无效"):
+                if not 1 <= int(number) <= reference_count:
+                    raise WorkspaceError(
+                        "INVALID_INPUT",
+                        f"当前工作流连接 {reference_count} 张参考图片，提示词引用超出范围",
+                        details={"picture_number": int(number)},
+                    )
+        records = {}
+        for node_id, image_id in selected_images.items():
+            with check("image", "图片文件不可用，请重新导入", node=node_id):
+                image = self.repository.image(image_id)
+                with self.repository.resolve(image["relative_path"]).open("rb") as handle:
+                    sha = hashlib.file_digest(handle, "sha256").hexdigest()
+                require(sha == image["sha256"], "INVALID_INPUT", "图片已被修改，请重新导入")
+                records[node_id] = image
+        return prepared or template, records, driving_video
+
+
+def picture_binding_error(number: int) -> str:
+    return f"图片编号已变化，请核对并修改提示词中的 <Picture {number}> 后再生成"
 
 
 class MediaWork(TaskTracker):

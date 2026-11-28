@@ -38,8 +38,9 @@ from core.common.locks import project_lock
 from core.gui import icons, theme
 from core.gui.theme import CONTROL_HEIGHT, SP
 from core.gui.widgets.controls import VScrollArea, primary_button
+from core.short_video.v2.image_search import FRAME_ROLES, ProjectImageSearch
 from core.short_video.v2.media_repository import MediaRepository
-from core.short_video.v2.media_service import MediaService, MediaWork
+from core.short_video.v2.media_service import MediaService, MediaWork, picture_binding_error
 from core.short_video.v2.media_workflows import (
     H3_MOTION_KIND,
     MAX_REFERENCE_IMAGES,
@@ -214,6 +215,7 @@ class PickRow(QWidget):
 
 class MediaPreview(QWidget):
     inputs_changed = Signal()
+    image_imported = Signal()
 
     def __init__(self, workbench: Workbench) -> None:
         super().__init__()
@@ -752,6 +754,7 @@ class MediaPreview(QWidget):
         repository = MediaRepository(self.workbench.output_dir)
         require(not QPixmap(path).isNull(), "INVALID_INPUT", f"图片无法解码：{Path(path).name}")
         image_id = repository.import_image(path)["image_id"]
+        self.image_imported.emit()
         self.remember_draft()
         self.drafts[self.loaded_workflow_id]["images"][node_id] = image_id
         self.load_workflow()
@@ -858,10 +861,7 @@ class MediaPreview(QWidget):
 
     def validate_prompt_image_bindings(self) -> None:
         for number in self.binding_shifts():
-            raise WorkspaceError(
-                "INVALID_INPUT",
-                f"图片编号已变化，请核对并修改提示词中的 <Picture {number}> 后再生成",
-            )
+            raise WorkspaceError("INVALID_INPUT", picture_binding_error(number))
 
     # -- parameters ------------------------------------------------------------------------
 
@@ -915,22 +915,133 @@ class MediaPreview(QWidget):
         """Keep what the video area shows for this shot and workflow, in memory and in the project."""
         self.save_timer.stop()
         if self.loaded_workflow_id is not None:
-            self.drafts[self.loaded_workflow_id] = {
-                "images": self.image_selection(),
-                **({"driving_video_id": self.driving_video["video_id"]} if self.driving_video else {}),
-                "prompt": self.prompt.toPlainText(),
-                "parameters": self.parameter_values(raw=True),
-                "additional_reference_slots": list(self.additional_reference_slots),
-                "prompt_image_bindings": dict(self.prompt_image_bindings),
-                "page_scroll": self.settings_area.verticalScrollBar().value(),
-                "video_prompt_fingerprint": self.video_prompt_fingerprint,
-                "video_prompt_binding": self.video_prompt_binding,
-            }
-            if self.project_dir:
+            draft = self.current_draft()
+            self.drafts[self.loaded_workflow_id] = draft
+            if self.project_dir and self.target.get("shot_id"):
                 try:
-                    save_shot_drafts(self.project_dir, self.shot_drafts)
+                    self.write_draft(draft)
                 except OSError:
                     logger.warning("视频区内容没有写入项目", exc_info=True)
+
+    def current_draft(self) -> dict:
+        return {
+            "images": self.image_selection(),
+            **({"driving_video_id": self.driving_video["video_id"]} if self.driving_video else {}),
+            "prompt": self.prompt.toPlainText(),
+            "parameters": self.parameter_values(raw=True),
+            "additional_reference_slots": list(self.additional_reference_slots),
+            "prompt_image_bindings": dict(self.prompt_image_bindings),
+            "page_scroll": self.settings_area.verticalScrollBar().value(),
+            "video_prompt_fingerprint": self.video_prompt_fingerprint,
+            "video_prompt_binding": self.video_prompt_binding,
+        }
+
+    def write_draft(self, draft: dict, *, frame_slots: dict | None = None) -> None:
+        root = MediaRepository(self.project_dir).root
+        root.mkdir(parents=True, exist_ok=True)
+        shot_id = self.target["shot_id"]
+        workflow_id = self.loaded_workflow_id
+        with project_lock(str(root / ".shot-drafts.lock"), timeout=5):
+            saved = load_shot_drafts(self.project_dir)
+            workflows = saved.setdefault(shot_id, {})
+            if frame_slots:
+                old = workflows.get(workflow_id, {}).get("images", {})
+                for slot in frame_slots.values():
+                    node = slot["node"]
+                    require(
+                        old.get(node) in (slot["saved"], slot["base"], draft["images"][node]),
+                        "STALE_INPUT",
+                        "磁盘上的首尾帧已改变，请重新查图",
+                    )
+            workflows[workflow_id] = draft
+            save_shot_drafts(self.project_dir, saved)
+        self.shot_drafts[shot_id][workflow_id] = draft
+
+    def frame_target(self) -> dict | None:
+        if not self.target.get("storyboard_version_id") or not self.loaded_workflow_id:
+            return None
+        roles = {
+            item.role: item.node_id
+            for item in self.template.image_inputs
+            if item.role in FRAME_ROLES and item.node_id in self.image_fields
+        }
+        if not roles:
+            return None
+        current = self.image_selection()
+        saved = load_shot_drafts(self.project_dir).get(self.target["shot_id"], {})
+        old = saved.get(self.loaded_workflow_id, {}).get("images", {})
+        return {
+            **self.target,
+            "workflow_id": self.loaded_workflow_id,
+            "workflow_hash": fingerprint(self.template.graph),
+            "slots": {
+                role: {"node": node, "base": current.get(node), "saved": old.get(node)}
+                for role, node in roles.items()
+            },
+            "preferred_ids": sorted(
+                {
+                    view["image"]["image_id"]
+                    for asset in self.shot_assets
+                    for view in asset["views"]
+                    if view.get("image")
+                }
+            ),
+        }
+
+    def set_shot_frames(self, target: dict, bindings: dict) -> None:
+        self.require_editable_inputs()
+        current = self.frame_target()
+        keys = ("shot_id", "storyboard_version_id", "workflow_id", "workflow_hash")
+        require(
+            current is not None and all(current[key] == target[key] for key in keys),
+            "STALE_INPUT",
+            "请回到原镜头和工作流后应用，或重新查图",
+        )
+        board = self.workbench.repository.current("storyboard")
+        config = MediaConfig.load(self.project_dir)
+        workflow = next(
+            (row for row in config.workflows if row["workflow_id"] == target["workflow_id"]), None
+        )
+        require(
+            board
+            and board["id"] == target["storyboard_version_id"]
+            and workflow is not None
+            and fingerprint(parse_video_workflow(workflow["graph"]).graph)
+            == target["workflow_hash"]
+            and config.selected_workflow_id == target["workflow_id"],
+            "STALE_INPUT",
+            "分镜或工作流已更新，请重新查图",
+        )
+        require(
+            bool(bindings) and bindings.keys() <= current["slots"].keys(),
+            "INVALID_INPUT",
+            "请选择首尾帧候选",
+        )
+        search = ProjectImageSearch(self.project_dir)
+        draft = self.current_draft()
+        touched = {}
+        for role, image_id in bindings.items():
+            slot = target["slots"][role]
+            existing = current["slots"][role]
+            require(
+                slot["node"] == existing["node"] and existing["base"] in (slot["base"], image_id),
+                "STALE_INPUT",
+                "首尾帧已被修改，请重新查图",
+            )
+            require(search.is_available(image_id), "STALE_INPUT", "候选图片已移除，请重新查图")
+            record = search.media.image(image_id)
+            require(
+                search.media.resolve(record["relative_path"]).is_file(),
+                "STALE_INPUT",
+                "候选图片文件已移除",
+            )
+            draft["images"][slot["node"]] = image_id
+            touched[role] = slot
+        self.write_draft(draft, frame_slots=touched)
+        for role, image_id in bindings.items():
+            self.image_fields[touched[role]["node"]].image_id = image_id
+        self.refresh_result()
+        self.save_timer.stop()
 
     # -- loading ---------------------------------------------------------------------------
 
@@ -1509,6 +1620,43 @@ class MediaPreview(QWidget):
             "OPEN_LOCATION_FAILED", f"无法打开动作预览：{path}",
         )
 
+    def effective_video_prompt(self) -> str:
+        prompt = self.prompt.toPlainText().strip()
+        return DUAL_SHOT_PROMPT if self.is_dual_scene and not prompt else prompt
+
+    def video_inspection(self) -> dict | None:
+        """Freeze the visible inputs so the chat worker never reads live widgets."""
+        if not self.target.get("shot_id") or not self.loaded_workflow_id:
+            return None
+        roles = {slot.node_id: slot.role for slot in self.template.image_inputs}
+        parameter_error = ""
+        try:
+            parameters = self.parameter_values()
+        except ValueError:
+            parameters = {}
+            parameter_error = "随机种子必须是整数"
+        return {
+            "shot_number": self.target.get("shot_number"),
+            "workflow_id": self.loaded_workflow_id,
+            "workflow_name": self.workflows.currentText(),
+            "workflow_hash": fingerprint(self.template.graph),
+            "images": self.image_selection(),
+            "image_slots": [
+                {
+                    "node": node,
+                    "role": roles.get(node, "reference"),
+                    "label": slot.caption,
+                    "reference": slot.reference,
+                }
+                for node, slot in self.image_fields.items()
+            ],
+            "prompt": self.effective_video_prompt(),
+            "driving_video_id": self.driving_video["video_id"] if self.driving_video else None,
+            "parameters": parameters,
+            "parameter_error": parameter_error,
+            "binding_shifts": self.binding_shifts(),
+        }
+
     def generate(self) -> None:
         require(not self.workbench.tasks.busy("video"), "PROJECT_BUSY", "已有视频任务在运行")
         require(
@@ -1517,12 +1665,9 @@ class MediaPreview(QWidget):
             "当前镜头的视频提示词正在编写，请完成后再生成视频",
         )
         self.validate_prompt_image_bindings()
-        prompt = self.prompt.toPlainText().strip()
-        if self.is_dual_scene and not prompt:
-            prompt = DUAL_SHOT_PROMPT
         command = MediaService(self.workbench.output_dir).prepare_video(
             self.image_selection(),
-            prompt,
+            self.effective_video_prompt(),
             workflow_id=self.loaded_workflow_id,
             driving_video_id=self.driving_video["video_id"] if self.driving_video else None,
             parameters=self.parameter_values(),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
@@ -97,6 +99,26 @@ class RequestPreviewDialog(QDialog):
         self.rules.setMaximumHeight(240)
         self.rules.hide()
         layout.addWidget(self.rules)
+        if context.tools:
+            payload = {"tools": context.tools}
+            tools_button = QToolButton()
+            tools_button.setCheckable(True)
+            tools_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            tools_button.setArrowType(Qt.RightArrow)
+            tools_button.setText(f"可用工具（{len(context.tools)} 个）")
+            tools_button.setToolTip("随请求发送的工具定义")
+            tools_button.setAutoRaise(True)
+            tools = QPlainTextEdit(json.dumps(payload, ensure_ascii=False, indent=2))
+            tools.setObjectName("requestTools")
+            tools.setReadOnly(True)
+            tools.setMaximumHeight(240)
+            tools.hide()
+            tools_button.toggled.connect(tools.setVisible)
+            tools_button.toggled.connect(
+                lambda shown: tools_button.setArrowType(Qt.DownArrow if shown else Qt.RightArrow)
+            )
+            layout.addWidget(tools_button)
+            layout.addWidget(tools)
         self.body = QPlainTextEdit(request_text(context))
         self.body.setReadOnly(True)
         layout.addWidget(self.body, 1)
