@@ -217,7 +217,9 @@ def shot_video_intent(question: str) -> str:
         return ""
     edit = re.search(r"改(?:成|为|一下|得|运镜|镜头|提示词)|修改|调整|润色|重写|改写|替换", question)
     write = re.search(
-        r"写(?:一[版份个段]|(?:个|点)?(?:视频)?提示词)|(?:请|帮我|给我|这次|这回|重新|从头)写|另起|起稿|出稿|"
+        r"写(?:一[版份个段]|(?:个|点)?(?:完整(?:的)?)?(?:视频)?提示词)|"
+        r"写(?:[这那](?:一)?镜|[这那]个镜头|本镜|当前镜头)的?(?:完整(?:的)?)?(?:视频)?提示词|"
+        r"(?:请|帮我|给我|这次|这回|重新|从头)写|另起|起稿|出稿|"
         r"(?:按|照|根据|沿用)[^。！？]{0,16}写(?:[，。！？]|$)|"
         r"(?:生成|给我|给出)(?:一[份版段个])?(?:完整(?:的)?)?(?:视频)?提示词",
         question,
@@ -228,7 +230,7 @@ def shot_video_intent(question: str) -> str:
         return "history"
     if not (write or edit):
         return ""
-    if not write and not re.search(r"稿|提示词|运镜|机位|构图|镜头|环绕|推进|跟拍|对白|旁白|节奏", question):
+    if not write and not re.search(r"稿|提示词|运镜|机位|构图|镜头运动|环绕|推进|跟拍|对白|旁白|节奏", question):
         return ""
     if re.search(r"按(?:照)?(?:右侧|右边|现有|现稿|这份|这段|这版)|只改|右侧|右边|现稿|这稿", question):
         return "editor"

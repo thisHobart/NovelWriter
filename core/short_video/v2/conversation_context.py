@@ -128,6 +128,14 @@ SHOT_VIDEO_PAGE_RULES = bullets(
     "按资料中的编号或槽位理解参考图和首尾帧。只拿到图片名称时，不声称看过图片。",
 )
 
+SHOT_VIDEO_WRITING_BASES = {
+    "editor": "使用本轮附带的右侧原稿。若只要求改一处，逐句保留无关原文，包括手改内容和段落顺序。",
+    "storyboard": "以附带的本镜分镜写稿。相邻镜头只用于用户需要的衔接。",
+    "description": "以本轮的新描述独立起稿。沿用用户明确指定的内容以及实际选图和工作流时长。",
+    "history": "以历史里用户指的上一稿为底稿。‘刚才那版’指同一镜头最近的相关完整稿；"
+    "若找不到合适的稿子，先确认底稿。只改本轮要求的部分。",
+}
+
 PAGE_RULES = {
     "storyboard": STORYBOARD_PAGE_RULES,
     "source": SOURCE_PAGE_RULES,
@@ -170,7 +178,8 @@ def validate_attachment(value: object) -> JsonObject:
     if "video_prompt_intent" in value:
         require(
             value["page"] == "shot_video"
-            and value["video_prompt_intent"] in ("editor", "storyboard", "description", "history"),
+            and isinstance(value["video_prompt_intent"], str)
+            and value["video_prompt_intent"] in SHOT_VIDEO_WRITING_BASES,
             "INVALID_INPUT", "视频提示词请求无效",
         )
     if "reference" in value:
@@ -184,6 +193,12 @@ def page_rules(attachment: JsonObject) -> tuple[str, str]:
     rules = PAGE_RULES[attachment["page"]]
     if "asset_kind" in attachment:
         return rules + "\n" + ASSET_KIND_PAGE_RULES[attachment["asset_kind"]], ""
+    if intent := attachment.get("video_prompt_intent"):
+        return rules + "\n" + bullets(SHOT_VIDEO_WRITING_BASES[intent]), bullets(
+            "仅输出完整、可直接复制的正文。沿用工作流的槽位和引用方式，参考图按实际编号，首尾帧单列。",
+            "写新稿时让动作覆盖工作流实际时长。已保留的底稿格式和用户明确的限制优先。",
+            "选图与明确要求冲突且无法同时满足时，先指出具体冲突并请用户确认。",
+        )
     if attachment["page"] != "storyboard":
         return rules, ""
     if edit:

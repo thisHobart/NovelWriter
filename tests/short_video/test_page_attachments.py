@@ -259,6 +259,7 @@ def test_shot_tab_attaches_only_the_material_the_turn_uses(scenario):  # noqa: F
         ("右侧这稿只改运镜", "editor"),
         ("改一下提示词，第一人称低机位", "editor"),
         ("按这镜分镜写，接住上一镜", "storyboard"),
+        ("按这一镜的分镜写完整视频提示词，接住上一镜结束时触水的动作。", "storyboard"),
         ("给当前镜头写一个视频提示词", "storyboard"),
         ("这次写一个雨夜街头，镜头缓慢跟拍撑伞的人", "description"),
         ("刚才聊天那版再低一点", "history"),

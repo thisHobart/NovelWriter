@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
@@ -26,6 +27,7 @@ from .feedback import TaskContext, TaskTracker, failure_feedback
 from .frame_agent import FrameAgent, frame_tools, tool_rules
 from .image_search import FRAME_ROLES, ProjectImageSearch
 from .llm import ScriptLLM
+from .media_repository import MediaRepository
 from .models import (
     WorkspaceError,
     capture_model_snapshot,
@@ -40,6 +42,7 @@ from .page_material import validate_attached
 from .repository import ProjectRepository
 from .storyboard_chat import validate_storyboard_reference
 from .storyboard_edits import edit_base, reply_problems, validate_storyboard_edit
+from .video_prompt import video_prompt_messages
 
 logger = logging.getLogger(__name__)
 
@@ -144,10 +147,12 @@ class ConversationService:
         for key in ("storyboard_reference", "storyboard_edit", "attached"):
             if key in message:
                 snapshot[key] = message[key]
+        video_prompt_intent = attachment.get("video_prompt_intent") if attachment else None
         return {
             **({"edit_check": edit_check} if edit_check else {}),
             **({"frame_target": deepcopy(frame_target)} if frame_target else {}),
             **({"video_inspection": deepcopy(video_inspection)} if video_inspection else {}),
+            **({"video_prompt_intent": video_prompt_intent} if video_prompt_intent else {}),
             **({"tools": context.tools} if context.tools else {}),
             "stage": "chat",
             "model": self.model,
@@ -200,9 +205,10 @@ class ConversationService:
         video_inspection: bool = False,
     ) -> ConversationContext:
         roles = [role for role in FRAME_ROLES if frame_target and role in frame_target["slots"]]
+        writing_video_prompt = attachment and attachment.get("video_prompt_intent")
         tools = (
             frame_tools(roles, video_inspection=video_inspection)
-            if image_tools or roles or video_inspection
+            if (image_tools or roles or video_inspection) and not writing_video_prompt
             else []
         )
         context = build_conversation_context(
@@ -213,6 +219,30 @@ class ConversationService:
             tool_instructions=tool_rules(bool(roles), video_inspection) if tools else "",
         )
         return replace(context, tools=tools) if tools else context
+
+    def _generate_video_prompt(self, send: ScriptLLM, command: JsonObject) -> str:
+        """Write the requested draft in this conversation, reading selected images when needed."""
+        messages = command["messages"]
+        snapshot = command.get("video_inspection")
+        use_images = command["video_prompt_intent"] in {"storyboard", "description"} or re.search(
+            r"看(?:看|一下|过)?(?:实际|当前)?(?:参考图|图片|首帧|尾帧)|(?:看图|按图|对照图片|结合选图|结合参考图)",
+            command["user_text"],
+        )
+        if not (use_images and snapshot and any(snapshot["images"].values())):
+            return send(messages)
+        media = MediaRepository(self.repository.output_dir)
+        bindings = []
+        for slot in snapshot["image_slots"]:
+            if image_id := snapshot["images"].get(slot["node"]):
+                bindings.append({
+                    "image_id": image_id,
+                    "sha256": media.image(image_id)["sha256"],
+                    "reference": slot["reference"] or slot["label"],
+                })
+        request = video_prompt_messages(
+            self.repository.output_dir, messages[-1]["content"], {"images": bindings}
+        )
+        return send([*messages[:-1], *request])
 
     def execute(
         self,
@@ -270,7 +300,7 @@ class ConversationService:
                         run["id"],
                         lambda r, _: r["calls"].append(
                             {
-                                "messages": request,
+                                "messages": command["messages"] if command.get("video_prompt_intent") else request,
                                 "response": response,
                                 "error": error,
                                 "created_at": timestamp(),
@@ -301,7 +331,9 @@ class ConversationService:
                 report("等待 LLM 回复", -1)
                 phase("等待回复")
                 card = None
-                if command.get("tools"):
+                if command.get("video_prompt_intent"):
+                    response = self._generate_video_prompt(send, command)
+                elif command.get("tools"):
 
                     def emit(event: JsonObject) -> None:
                         if on_tool_event:
