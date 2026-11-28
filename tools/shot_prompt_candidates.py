@@ -147,7 +147,7 @@ class CandidateChat:
             material = context.request[-1]['content']
         messages = [{'role': 'system', 'content': instructions}, *self.history,
                     {'role': 'user', 'content': material}]
-        send = ScriptLLM(self.workbench.model(), network_retries=0, request_timeout=90)
+        send = ScriptLLM(self.workbench.model(), network_retries=2, request_timeout=95)
         plan = [READ]
         if self.mode in {'direct', 'eager-direct'}:
             plan.append(PROPOSE)

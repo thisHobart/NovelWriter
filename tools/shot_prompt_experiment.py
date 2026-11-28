@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import shutil
@@ -15,8 +16,9 @@ from unittest.mock import Mock, patch
 
 import httpx
 from dotenv import load_dotenv
+from openai import APIError, OpenAI
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from core.common import api_providers
 from core.gui.pages.short_video import workbench as gui
@@ -25,15 +27,18 @@ from core.short_video.v2.media_workflows import MediaConfig
 from tools.shot_prompt_candidates import CandidateChat
 
 CASES = {
+    "general": ("环绕运镜和缓慢推进分别是什么？简单解释一下。",),
     "discussion": ("为什么这个镜头从上一镜过来可能跳？指出具体原因和两种改法，先讨论。",),
     "edit": ("在右侧现稿上，只把运镜改成缓慢向前推进，其他文字和手改的约束原样保留。给完整提示词。",),
     "fresh": ("另起一稿，白色浪花退去后从水下缓慢仰拍成串气泡上浮。按实际图和时长写可用的视频提示词。",),
     "continuity": ("按这一镜的分镜写完整视频提示词，接住上一镜结束时触水的动作。",),
     "conflict": ("写这一镜的视频提示词，第一帧必须是在干燥室内正对一扇蓝门，镜头立即推到门把手。",),
+    "new_scene": ("这次另起一稿。雨夜无人巷道，镜头贴近积水缓慢前移，霓虹倒影被雨滴打散。给一段可直接用的视频提示词。",),
     "followup": ("按右侧现稿写一版，运镜改为缓慢推进。", "刚才聊天那版再低一点，从更低的机位缓慢推进。"),
 }
 
 MANUAL_EDIT = "气泡只沿画面两侧向上浮，中央视野保持清楚。"
+DEFAULT_CASES = ("discussion", "edit", "fresh", "continuity", "conflict", "followup")
 
 
 def copy_project(source: Path, target: Path) -> None:
@@ -74,17 +79,25 @@ def open_shot(output: Path, args: argparse.Namespace) -> gui.Workbench:
     return workbench
 
 
-def direct_client(**options: Any) -> api_providers.AsyncOpenAI:
-    """Use the configured endpoint directly for the probe, independent of host proxy syntax."""
-    return ASYNC_OPENAI(
-        **options, http_client=httpx.AsyncClient(trust_env=False, timeout=90)
-    )
+class ProbeOpenAI:
+    """Retain the configured service and reuse HTTP connections across probe calls."""
+
+    def __init__(self, client: httpx.Client, **options: Any) -> None:
+        options['timeout'] = client.timeout
+        self.client = OpenAI(**options, http_client=client)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def __aenter__(self) -> ProbeOpenAI:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        pass
+
+    async def create(self, **options: Any) -> Any:
+        return await asyncio.to_thread(self.client.chat.completions.create, **options)
 
 
-ASYNC_OPENAI = api_providers.AsyncOpenAI
-
-
-def run_case(workbench: gui.Workbench, case: str, mode: str) -> dict:
+def run_case(workbench: gui.Workbench, case: str, mode: str, *, apply: bool = False) -> dict:
     queued = []
     workbench.submit = lambda work, _button: queued.append(work)
     chat = workbench.chat
@@ -111,9 +124,19 @@ def run_case(workbench: gui.Workbench, case: str, mode: str) -> dict:
             "prepared_chars": sum(len(msg["content"]) for msg in context.request),
             "reply": history[-1]["content"],
             "status": history[-1]["status"],
+            "draft": bool(history[-1].get("frame_card", {}).get("prompt_draft")),
             "elapsed_seconds": round(elapsed, 2),
         })
-    return {"case": case, "turns": turns}
+    result = {"case": case, "turns": turns}
+    if apply:
+        assert history[-1].get("frame_card", {}).get("prompt_draft"), "No final draft to apply"
+        chat.refresh()
+        buttons = chat.findChildren(QPushButton, "applyVideoPromptDraft")
+        assert buttons, "The draft has no confirmation button"
+        buttons[-1].click()
+        assert workbench.specs.media.prompt.toPlainText() == history[-1]["content"]
+        result["applied_to_shot"] = workbench.specs.media.target["shot_number"]
+    return result
 
 
 def run_button(workbench: gui.Workbench) -> dict:
@@ -141,6 +164,7 @@ def main() -> None:
     parser.add_argument("--case", action="append", choices=[*CASES, "button"])
     parser.add_argument("--mode", choices=("baseline", "lean", "direct", "dedicated", "eager-direct"),
                         default="baseline")
+    parser.add_argument("--apply", action="store_true", help="Confirm the final draft in the real workbench")
     args = parser.parse_args()
 
     load_dotenv(api_providers.environment_file())
@@ -158,13 +182,19 @@ def main() -> None:
         json.dumps(inputs, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     try:
-        with patch.object(api_providers, "AsyncOpenAI", direct_client):
-            for case in args.case or CASES:
+        timeout = httpx.Timeout(95, connect=12)
+        with (httpx.Client(trust_env=False, timeout=timeout) as client,
+              patch.object(api_providers, "AsyncOpenAI", lambda **options: ProbeOpenAI(client, **options))):
+            for case in args.case or DEFAULT_CASES:
                 media.prompt.setPlainText(original_prompt)
                 with (args.output / f"{case}.trace").open("w", encoding="utf-8") as trace:
                     with redirect_stderr(trace):
-                        result = (run_button(workbench) if case == "button"
-                                  else run_case(workbench, case, args.mode))
+                        try:
+                            result = (run_button(workbench) if case == "button"
+                                      else run_case(workbench, case, args.mode, apply=args.apply))
+                        except APIError as exc:
+                            result = {"case": case, "error": type(exc).__name__,
+                                      "status_code": getattr(exc, "status_code", None)}
                 (args.output / f"{case}.json").write_text(
                     json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
