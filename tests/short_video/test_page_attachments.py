@@ -20,6 +20,7 @@ from core.short_video.v2.page_material import (
     ATTACHING_PAGES,
     asset_prompt_material,
     copy_material,
+    shot_video_intent,
     shot_video_material,
     source_material,
 )
@@ -195,7 +196,7 @@ def test_prompt_tabs_attach_the_objects_settings_and_every_views_prompts(scenari
         asset_prompt_material({"asset_id": "asset_gone", "variant_id": "base"}, entities, 0, unsaved=False)
 
 
-def test_shot_tab_attaches_the_shot_its_neighbours_and_the_video_area(scenario):  # noqa: F811
+def test_shot_tab_attaches_only_the_material_the_turn_uses(scenario):  # noqa: F811
     board = scenario.current("storyboard")
     shots = board["content"]["shots"]
     entities = scenario.record(board["dependency_refs"]["asset_catalog"])["content"]["entities"]
@@ -211,37 +212,60 @@ def test_shot_tab_attaches_the_shot_its_neighbours_and_the_video_area(scenario):
             {"label": "画幅", "value": "9:16", "role": "parameter"},
         ],
     }
-    value = shot_video_material(shots, 1, entities, video)
+    value = shot_video_material(shots, 1, entities, video, question="按本镜分镜写一版，接住上一镜")
     validate_attachment(value)
     assert value["page"] == "shot_video" and value["label"] == "第 2 镜视频提示词"
     material = value["material"]
     assert material.startswith("【附带资料】提示词页「镜头」标签第 2 镜的视频生成设置。")
-    own = section(material, "本镜的分镜（共 3 镜，合计 21 秒）")
+    own = section(material, "本镜的分镜")
     assert own.startswith("### 第 2 镜\n时间段：7–14 秒") and "人物：寻井人（夏装）" in own
     # 画面提示词 is never attached, neither for the shot nor for its neighbours.
     assert "画面提示词" not in material
-    near = section(material, "前后镜（核对衔接用）")
-    assert "### 第 1 镜" in near and "### 第 3 镜" in near and "寻井人·2（常态）" in near
+    near = section(material, "相邻镜头（核对衔接用）")
+    assert "### 第 1 镜" in near and "### 第 3 镜" not in near and "寻井人（常态）" in near
     assert "时间段：" in near and "画面：" in near
-    assert section(material, "视频提示词（输入框里的当前内容）") == video["prompt"]
+    assert video["prompt"] not in material
     assert section(material, "参考图片（提示词里用 <Picture N> 指代，编号按已选顺序）") == (
         "<Picture 1>：寻井人-正面\n<Picture 2>：老宅"
     )
     assert section(material, "首尾帧（不占 Picture 编号）") == "首帧图片：开场\n尾帧图片：未选"
     assert section(material, "视频参数") == "时长（秒）：6（分镜 7 秒）\n画幅：9:16"
-    assert value["notes"] == ["视频提示词里的 <Picture 3> 现在没有对应的参考图片。"]
+    edit = shot_video_material(shots, 1, entities, video, question="右侧这稿只改运镜")
+    assert section(edit["material"], "视频提示词（输入框里的当前内容）") == video["prompt"]
+    assert "本镜的分镜" not in edit["material"] and "相邻镜头" not in edit["material"]
+    assert edit["notes"] == ["视频提示词里的 <Picture 3> 现在没有对应的参考图片。"]
     first = shot_video_material(
         shots,
         0,
         entities,
         {"prompt": " ", "settings": [{"label": "时长（秒）", "value": "7", "role": "duration"}]},
+        question="按分镜写一版，考虑和下一镜的衔接",
     )
-    near = section(first["material"], "前后镜")
+    near = section(first["material"], "相邻镜头")
     assert "### 第 2 镜" in near and "### 第 3 镜" not in near
-    assert section(first["material"], "视频提示词（输入框里的当前内容）") == "（空）"
+    assert "视频提示词（输入框里的当前内容）" not in first["material"]
     assert "没有选参考图片。" in first["material"] and "## 首尾帧" not in first["material"]
     assert section(first["material"], "视频参数") == "时长（秒）：7（与分镜一致）"
     assert first["notes"] == [] and "## 资料说明" not in first["material"]
+
+
+@pytest.mark.parametrize(
+    ("question", "intent"),
+    [
+        ("环绕运镜和缓慢推进分别是什么？", ""),
+        ("右侧提示词为什么会让这个镜头倒着走？", ""),
+        ("把首帧替换成蓝门图片", ""),
+        ("这镜为什么无法生成视频？", ""),
+        ("右侧这稿只改运镜", "editor"),
+        ("改一下提示词，第一人称低机位", "editor"),
+        ("按这镜分镜写，接住上一镜", "storyboard"),
+        ("给当前镜头写一个视频提示词", "storyboard"),
+        ("这次写一个雨夜街头，镜头缓慢跟拍撑伞的人", "description"),
+        ("刚才聊天那版再低一点", "history"),
+    ],
+)
+def test_shot_writing_intent(question: str, intent: str) -> None:
+    assert shot_video_intent(question) == intent
 
 
 # -- the request and the stored message ------------------------------------------------------
@@ -445,8 +469,9 @@ def test_prompt_chips_name_the_object_or_shot_and_the_image_tab_attaches_nothing
     assert chip.text == "附带第 1 镜视频提示词" and chip.attach_button.text() == "+ 附带本镜视频提示词"
     specs.media.prompt.setPlainText("<Picture 1> 慢慢举起铜钥匙")
     material = chat.selected_attachment()["material"]
-    assert "## 本镜的分镜（共 3 镜，合计 21 秒）\n### 第 1 镜" in material
-    assert "## 视频提示词（输入框里的当前内容）\n<Picture 1> 慢慢举起铜钥匙" in material
+    assert "## 当前镜头状态" in material
+    assert "本镜的分镜" not in material and "慢慢举起铜钥匙" not in material
+    assert "<Picture 1> 慢慢举起铜钥匙" in chat.selected_attachment("右侧这稿只改运镜")["material"]
     specs.objects.setCurrentIndex(2)
     assert chip.text == "附带第 3 镜视频提示词"
     chip.detach_button.click()

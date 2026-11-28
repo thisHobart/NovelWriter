@@ -124,13 +124,8 @@ ASSET_KIND_PAGE_RULES = {
 }
 
 SHOT_VIDEO_PAGE_RULES = bullets(
-    "本轮附带了提示词页「镜头」标签的当前内容：本镜和前后镜的分镜、视频提示词（输入框里的当前内容）、"
-    "参考图片和首尾帧、视频参数。",
-    "<Picture N> 按资料里的对应关系指代参考图片，首尾帧不占编号；图片只知道名称，不说看过图片内容。",
-    "建议修改视频提示词时给出完整正文。开头集中说明各参考图和首尾帧的用途，"
-    "然后写总体设定、声音和限制，再按时段写动作和可见变化。"
-    "动作时段不重复图片编号、首尾帧名称或图片用途，动作和时长以本镜分镜与视频参数为准。",
-    "回复只是建议，用户在视频提示词框里自己修改。",
+    "本轮关联提示词页的当前镜头。围绕用户的问题，使用本轮实际附带的资料。",
+    "按资料中的编号或槽位理解参考图和首尾帧。只拿到图片名称时，不声称看过图片。",
 )
 
 PAGE_RULES = {
@@ -172,6 +167,12 @@ def validate_attachment(value: object) -> JsonObject:
         "INVALID_INPUT",
         "附带内容无效",
     )
+    if "video_prompt_intent" in value:
+        require(
+            value["page"] == "shot_video"
+            and value["video_prompt_intent"] in ("editor", "storyboard", "description", "history"),
+            "INVALID_INPUT", "视频提示词请求无效",
+        )
     if "reference" in value:
         validate_storyboard_reference(value["reference"])
     return value

@@ -82,7 +82,7 @@ def chat_offer(page: object) -> ChatOffer | None:
     if isinstance(page, PromptPage) and page.tabs.currentIndex() == SHOT_TAB:
         shown = page.objects.currentData() is not None
         label = shot_video_label(page.objects.currentIndex() + 1) if shown else ""
-        parts = "附带：本镜和前后镜的分镜、视频提示词（输入框里的当前内容）、参考图片和首尾帧、时长和分辨率"
+        parts = "附带当前镜头状态，按本轮要求取用视频提示词、分镜、选图和参数"
         return ChatOffer("shot_video", "本镜视频提示词", label, "先生成分镜", parts)
     if isinstance(page, PromptPage) and page.tabs.currentIndex() < len(ASSET_TABS):
         kind = ASSET_TABS[page.tabs.currentIndex()]
@@ -136,5 +136,6 @@ def chat_attachment(workbench: Workbench, page: object, question: str = "") -> J
     require(index is not None, "STALE_INPUT", "这个镜头已不在当前分镜中，请刷新后再试")
     catalog = repository.record(board["dependency_refs"]["asset_catalog"])
     return shot_video_material(
-        shots, index, catalog["content"]["entities"], page.media.chat_inputs()
+        shots, index, catalog["content"]["entities"],
+        {**page.media.chat_inputs(), "workflow": page.media.workflows.currentText()}, question=question,
     )

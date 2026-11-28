@@ -208,6 +208,37 @@ def shot_video_label(number: int) -> str:
     return f"第 {number} 镜视频提示词"
 
 
+def shot_video_intent(question: str) -> str:
+    """Route requests to write text while leaving discussion and video submission in chat."""
+    question = question.strip()
+    if re.search(r"先(?:只)?(?:讨论|分析|解释)|(?:先|暂时)?(?:别|不用|不需要)(?:写稿|出稿|写提示词|生成提示词)", question):
+        return ""
+    if re.search(r"^(?:为什么|如何|怎么|什么是|请解释|解释一下|请分析|分析一下|能不能生成视频)", question):
+        return ""
+    edit = re.search(r"改(?:成|为|一下|得|运镜|镜头|提示词)|修改|调整|润色|重写|改写|替换", question)
+    write = re.search(
+        r"写(?:一[版份个段]|(?:个|点)?(?:视频)?提示词)|(?:请|帮我|给我|这次|这回|重新|从头)写|另起|起稿|出稿|"
+        r"(?:按|照|根据|沿用)[^。！？]{0,16}写(?:[，。！？]|$)|"
+        r"(?:生成|给我|给出)(?:一[份版段个])?(?:完整(?:的)?)?(?:视频)?提示词",
+        question,
+    )
+    if re.search(r"刚才|你写的|上一稿|上一版|前一版|上一条回复|那一?版", question) and (
+        write or edit or re.search(r"再[^。！？]{1,18}(?:一点|一些)|再(?:近|远|低|高|慢|快)", question)
+    ):
+        return "history"
+    if not (write or edit):
+        return ""
+    if not write and not re.search(r"稿|提示词|运镜|机位|构图|镜头|环绕|推进|跟拍|对白|旁白|节奏", question):
+        return ""
+    if re.search(r"按(?:照)?(?:右侧|右边|现有|现稿|这份|这段|这版)|只改|右侧|右边|现稿|这稿", question):
+        return "editor"
+    if re.search(r"(?:按|依据|沿用|根据)[^。！？]{0,10}分镜|接(?:住|上|着)上一镜", question):
+        return "storyboard"
+    if re.search(r"另起|起新稿|从头|新(?:描述|场景)|这(?:次|回)写|按(?:下面|以下|这段描述)|(?:写|提示词)[^。！？]{0,12}[：:]", question):
+        return "description"
+    return "editor" if edit else "storyboard"
+
+
 def _setting(setting: JsonObject, shot: JsonObject) -> str:
     value = f"{setting['label']}：{setting['value']}"
     storyboard = shot.get("duration_ms")
@@ -221,33 +252,57 @@ def _setting(setting: JsonObject, shot: JsonObject) -> str:
 
 
 def shot_video_material(
-    shots: list[JsonObject], index: int, entities: list[JsonObject], video: JsonObject
+    shots: list[JsonObject], index: int, entities: list[JsonObject], video: JsonObject, *, question: str = ""
 ) -> JsonObject:
-    """The 镜头 tab: the shot and its neighbours, and what its video area holds.
-
-    video is {"prompt", "pictures": [{"reference", "name"}], "frames": [{"label", "name"}],
-    "settings": [{"label", "value", "role"}]}; a frame without a picture has an empty name.
-    """
+    """Describe the visible shot and include only material relevant to this request."""
     require(0 <= index < len(shots), "INVALID_INPUT", "当前镜头不在分镜中")
-    names = asset_names(entities)
-    starts, total = [], 0
-    for shot in shots:
-        starts.append(total)
-        total += shot.get("duration_ms") or 0
+    intent = shot_video_intent(question)
     shot, number = shots[index], index + 1
-    sections = [
-        f"## 本镜的分镜（共 {len(shots)} 镜，合计 {seconds(total)} 秒）\n"
-        + shot_text(shot, number, starts[index], entities, names)
-    ]
-    neighbours = [i for i in (index - 1, index + 1) if 0 <= i < len(shots)]
-    if neighbours:
-        sections.append(
-            "## 前后镜（核对衔接用）\n"
-            + "\n\n".join(shot_text(shots[i], i + 1, starts[i], entities, names) for i in neighbours)
-        )
     prompt = video.get("prompt", "")
-    sections.append("## 视频提示词（输入框里的当前内容）\n" + (prompt.strip() or "（空）"))
     pictures = video.get("pictures", [])
+    frames = video.get("frames", [])
+    settings = video.get("settings", [])
+    workflow = video.get("workflow", "")
+    duration = next((setting for setting in settings if setting.get("role") == "duration"), None)
+    status = [str(workflow)] if workflow else []
+    if duration:
+        status.append(f"实际时长 {duration['value']} 秒")
+    status.extend(["已有提示词" if prompt.strip() else "提示词为空", f"已选 {len(pictures)} 张参考图"])
+    status.extend(f"{frame['label']}已选" if frame['name'] else f"{frame['label']}未选" for frame in frames)
+    sections = ["## 当前镜头状态\n" + " · ".join(status)]
+    needs_draft = intent == "editor" or (not intent and re.search(
+        r"右侧|右边|现稿|这稿|这[段份版个].{0,4}(?:提示词|稿)|(?:当前|本镜|这个镜头)的?(?:视频)?提示词", question
+    ))
+    if needs_draft:
+        sections.append("## 视频提示词（输入框里的当前内容）\n" + (prompt if prompt.strip() else "（空）"))
+    previous = bool(re.search(r"上一镜|上个镜头|前一镜|前镜", question))
+    following = bool(re.search(r"下一镜|下个镜头|后一镜|后镜", question))
+    connection = "衔接" in question and not (previous or following)
+    needs_shot = intent == "storyboard" or (not intent and bool(
+        re.search(r"分镜|衔接|(?:本镜|当前镜头)的(?:动作|画面|剧情|声音)", question)
+    ))
+    neighbours = []
+    if intent != "description":
+        if index > 0 and (previous or connection):
+            neighbours.append(index - 1)
+        if index + 1 < len(shots) and (following or connection):
+            neighbours.append(index + 1)
+    if needs_shot or neighbours:
+        names = asset_names(entities)
+        starts, total = [], 0
+        for item in shots:
+            starts.append(total)
+            total += item.get("duration_ms") or 0
+        if needs_shot:
+            sections.append("## 本镜的分镜\n" + shot_text(shot, number, starts[index], entities, names))
+        if neighbours:
+            sections.append("## 相邻镜头（核对衔接用）\n" + "\n\n".join(
+                shot_text(shots[i], i + 1, starts[i], entities, names) for i in neighbours
+            ))
+    notes = []
+    intro = f"提示词页「镜头」标签第 {number} 镜的视频生成设置"
+    if not (intent or needs_draft or re.search(r"选图|参考图|首帧|尾帧|时长|画幅|分辨率|<Picture", question)):
+        return _material("shot_video", shot_video_label(number), intro, sections, notes)
     pictures_heading = (
         "## 角色与场景参考（按位置绑定）\n"
         if video.get("fixed_references")
@@ -261,17 +316,14 @@ def shot_video_material(
             else "没有选参考图片。"
         )
     )
-    frames = video.get("frames", [])
     if frames:
         sections.append(
             "## 首尾帧（不占 Picture 编号）\n"
             + "\n".join(f"{f['label']}：{f['name'] or '未选'}" for f in frames)
         )
-    settings = video.get("settings", [])
     if settings:
-        sections.append("## 视频参数\n" + "\n".join(_setting(s, shot) for s in settings))
-    notes = []
-    shown = {int(n) for n in re.findall(r"<Picture\s+(\d+)>", prompt, re.IGNORECASE)}
+        sections.append("## 视频参数\n" + "\n".join(_setting(s, shot if needs_shot else {}) for s in settings))
+    shown = {int(n) for n in re.findall(r"<Picture\s+(\d+)>", prompt if needs_draft else "", re.IGNORECASE)}
     missing = sorted(n for n in shown if n > len(pictures))
     if missing:
         notes.append(
@@ -279,5 +331,7 @@ def shot_video_material(
             + "、".join(f"<Picture {n}>" for n in missing)
             + " 现在没有对应的参考图片。"
         )
-    intro = f"提示词页「镜头」标签第 {number} 镜的视频生成设置"
-    return _material("shot_video", shot_video_label(number), intro, sections, notes)
+    attachment = _material("shot_video", shot_video_label(number), intro, sections, notes)
+    if intent:
+        attachment["video_prompt_intent"] = intent
+    return attachment
