@@ -220,7 +220,8 @@ def shot_video_intent(question: str) -> str:
     if re.search(r"^(?:为什么|如何|怎么|什么是|请解释|解释一下|请分析|分析一下|能不能生成视频)", question):
         return ""
     edit = re.search(
-        r"只改|改(?:成|为|一下|得|运镜|镜头|提示词)|修改|调整|调[高低]|润色|重写|改写|替换",
+        r"只改|改(?:成|为|一下|得|运镜|镜头|提示词)|修改|调整|调[高低]|润色|重写|改写|替换|"
+        r"机位(?:再|稍微)?(?:高|低)(?:一点|一些|点|些)",
         question,
     )
     write = re.search(
@@ -238,7 +239,7 @@ def shot_video_intent(question: str) -> str:
         question,
     ):
         return "editor"
-    if re.search(r"刚才|你写的|上一稿|上一版|前一版|上一条回复|那一?版", question) and (
+    if re.search(r"刚才|你写的|上一稿|上一版|前一版|上一条回复|上一句|那一?版", question) and (
         write or edit or re.search(r"再[^。！？]{1,18}(?:一点|一些)|再(?:近|远|低|高|慢|快)", question)
     ):
         return "history"

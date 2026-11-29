@@ -274,6 +274,8 @@ def test_shot_tab_attaches_only_the_material_the_turn_uses(
         ("给当前镜头写一个视频提示词", "storyboard"),
         ("这次写一个雨夜街头，镜头缓慢跟拍撑伞的人", "description"),
         ("刚才聊天那版再低一点", "history"),
+        ("机位低点就好，用右侧那段。", "editor"),
+        ("上一句再压低一点。", "history"),
         ("刚才那版不用，按右边现稿只改成从左向右摇摄。", "editor"),
         ("把刚才那版先放一边，右边这份只改成高机位。", "editor"),
         ("先别改右侧稿，沿用刚才聊天那版再低一点。", "history"),

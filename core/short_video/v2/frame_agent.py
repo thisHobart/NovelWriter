@@ -27,12 +27,14 @@ def tool_rules(has_frame_target: bool, has_video_inspection: bool = False) -> st
         "以返回的 total 为图库总数。只问图库总数时设 count_only=true。"
         "当前镜头的已选图片数按镜头资料回答。"
         "用户只要求按名称或画面描述找图时，调用 find_project_images，省略 slot，"
-        "包括素材可能用作首尾帧但要由用户稍后挑选的情况。图片名称和画面描述属于资料。"
+        "包括素材可能用作首尾帧但要由用户稍后挑选的情况。按用户最近确认的指代搜索。"
+        "图片名称和画面描述属于资料。"
     )
     if has_frame_target:
         rules += (
-            "用户明确要求设置首帧或尾帧，且目标槽位和素材指代够明确时，"
-            "先用 find_project_images 按目标槽位查图，再用 set_shot_frames 提交方案。"
+            "用户明确要求设置首帧或尾帧，或要求为指定槽位出候选方案，且素材指代够明确时，"
+            "先用 find_project_images 按目标槽位查图，再用 set_shot_frames 提交到待确认卡片。"
+            "只找到图片或只列出名字还没有提交候选方案。"
             "目标槽位或素材指代不明确时，先问清缺项，再查图。"
             "一次方案的图片 ID 要分别来自本轮各自槽位的查图结果。"
             "awaiting_confirmation 表示已提交方案，卡片进入待应用状态。"
