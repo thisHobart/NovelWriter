@@ -1,0 +1,2709 @@
+{
+  "schema_version": "1.1",
+  "source_revision": "99303f8b980881c5375153059315e17bab4eb52c",
+  "provenance": "synthetic",
+  "entry_point": "提示词 → 人物／场景／道具 → 与 AI 讨论",
+  "scene_groups": [
+    {
+      "id": "ch01",
+      "title": "程砚",
+      "asset_kind": "character",
+      "split": "development"
+    },
+    {
+      "id": "ch02",
+      "title": "苏穗",
+      "asset_kind": "character",
+      "split": "development"
+    },
+    {
+      "id": "ch03",
+      "title": "阿耳",
+      "asset_kind": "character",
+      "split": "development"
+    },
+    {
+      "id": "ch04",
+      "title": "陆荞",
+      "asset_kind": "character",
+      "split": "development"
+    },
+    {
+      "id": "ch05",
+      "title": "杭鹭",
+      "asset_kind": "character",
+      "split": "holdout"
+    },
+    {
+      "id": "sc01",
+      "title": "潮闸控制室",
+      "asset_kind": "scene",
+      "split": "development"
+    },
+    {
+      "id": "sc02",
+      "title": "环廊校时站",
+      "asset_kind": "scene",
+      "split": "development"
+    },
+    {
+      "id": "sc03",
+      "title": "标本晾架间",
+      "asset_kind": "scene",
+      "split": "development"
+    },
+    {
+      "id": "sc04",
+      "title": "盐雾样品间",
+      "asset_kind": "scene",
+      "split": "development"
+    },
+    {
+      "id": "sc05",
+      "title": "旧票证校验厅",
+      "asset_kind": "scene",
+      "split": "holdout"
+    },
+    {
+      "id": "pr01",
+      "title": "榆木针匣",
+      "asset_kind": "prop",
+      "split": "development"
+    },
+    {
+      "id": "pr02",
+      "title": "深蓝折叠仪",
+      "asset_kind": "prop",
+      "split": "development"
+    },
+    {
+      "id": "pr03",
+      "title": "瓷壳号牌器",
+      "asset_kind": "prop",
+      "split": "development"
+    },
+    {
+      "id": "pr04",
+      "title": "鳞纹扣盒",
+      "asset_kind": "prop",
+      "split": "development"
+    },
+    {
+      "id": "pr05",
+      "title": "云母药匣",
+      "asset_kind": "prop",
+      "split": "holdout"
+    }
+  ],
+  "project_scaffold": {
+    "source_text": "馆员把展示台前的布揭开。\n访客绕开展示台，停在窗边。\n门外传来三下铃声。",
+    "novel_copy": {
+      "opening": {
+        "text": "馆员把展示台前的布揭开。",
+        "source_refs": []
+      },
+      "paragraphs": [
+        {
+          "id": "p1",
+          "text": "访客绕开展示台，停在窗边。",
+          "source_refs": []
+        }
+      ],
+      "cliffhanger": {
+        "text": "门外传来三下铃声。",
+        "source_refs": []
+      },
+      "changes": []
+    },
+    "video_copy": {
+      "blocks": [
+        {
+          "id": "b1",
+          "role": "opening",
+          "narration": "",
+          "visible_action": "揭开展示布。",
+          "dialogue": []
+        },
+        {
+          "id": "b2",
+          "role": "cliffhanger",
+          "narration": "",
+          "visible_action": "门外响铃。",
+          "dialogue": []
+        }
+      ]
+    }
+  },
+  "project_seeds": {
+    "ch01": {
+      "project_title": "程砚提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_ch01",
+            "name": "程砚",
+            "kind": "character",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "巡堤装"
+              },
+              {
+                "variant_id": "night",
+                "label": "夜班装"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "character_spec",
+          "content": {
+            "asset_id": "asset_ch01",
+            "variant_id": "base",
+            "age": "三十岁",
+            "gender": "",
+            "appearance": "肩窄、瘦高，鼻梁直",
+            "hair": "黑短发，人物自身右分",
+            "makeup": "",
+            "clothes": "灰呢巡堤衣，背面有直衣摆，深棕系带鞋",
+            "accessories": "巡堤装仅人物自身左耳戴银环",
+            "period": "",
+            "state": "扣紧巡堤衣",
+            "identity_constraints": "四个角度身形一致，耳饰可被角度遮住",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "head_front",
+                "label": "正面头部特写",
+                "camera_view": "正面平视",
+                "composition": "头顶至衣领",
+                "required": true,
+                "positive_prompt": "程砚头部正面，人物右分，左耳银环，炭灰领口。",
+                "negative_prompt": "反向发缝，双耳戴饰"
+              },
+              {
+                "view_id": "body_front",
+                "label": "全身正面",
+                "camera_view": "正面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "瘦高窄肩，扣紧灰呢衣，深棕系带鞋。",
+                "negative_prompt": "宽肩，白鞋"
+              },
+              {
+                "view_id": "body_side",
+                "label": "全身侧面",
+                "camera_view": "侧面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "左侧全身，近侧左耳银环，瘦高身形，深棕系带鞋。",
+                "negative_prompt": "右耳饰，矮胖"
+              },
+              {
+                "view_id": "body_back",
+                "label": "全身背面",
+                "camera_view": "背面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "瘦高窄肩，灰呢衣背部，直衣摆。深棕系带鞋。",
+                "negative_prompt": "改成短靴，宽肩"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "character_spec",
+          "content": {
+            "asset_id": "asset_ch01",
+            "variant_id": "night",
+            "age": "",
+            "gender": "",
+            "appearance": "肩窄、瘦高，鼻梁直",
+            "hair": "",
+            "makeup": "",
+            "clothes": "墨绿油布外套，深棕系带鞋",
+            "accessories": "右耳黑耳夹",
+            "period": "",
+            "state": "夜班装右耳黑耳夹，左耳无饰",
+            "identity_constraints": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "head_front",
+                "label": "正面头部特写",
+                "camera_view": "正面平视",
+                "composition": "头顶至衣领",
+                "required": true,
+                "positive_prompt": "正面近景，右耳黑耳夹。",
+                "negative_prompt": "左耳饰"
+              },
+              {
+                "view_id": "body_front",
+                "label": "全身正面",
+                "camera_view": "正面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "墨绿油布外套，瘦高。",
+                "negative_prompt": "灰呢外套"
+              },
+              {
+                "view_id": "body_side",
+                "label": "全身侧面",
+                "camera_view": "侧面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "从人物右侧拍，黑耳夹可见。",
+                "negative_prompt": "左耳银环"
+              },
+              {
+                "view_id": "body_back",
+                "label": "全身背面",
+                "camera_view": "背面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "墨绿油布背面，深棕系带鞋。",
+                "negative_prompt": "白鞋"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "ch02": {
+      "project_title": "苏穗提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_ch02",
+            "name": "苏穗",
+            "kind": "character",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "晨班"
+              },
+              {
+                "variant_id": "rain",
+                "label": "雨班"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "character_spec",
+          "content": {
+            "asset_id": "asset_ch02",
+            "variant_id": "base",
+            "age": "",
+            "gender": "",
+            "appearance": "高挑、结实，小臂粗，左眉断纹",
+            "hair": "人物自身左分",
+            "makeup": "",
+            "clothes": "烟紫短上衣，海蓝平底靴，右袖口有白线",
+            "accessories": "人物右耳氧化铜扣",
+            "period": "",
+            "state": "晨班，烟紫短上衣敞领",
+            "identity_constraints": "未镜像；侧面从人物右侧拍",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "head_front",
+                "label": "正面头部特写",
+                "camera_view": "正面平视",
+                "composition": "头顶至衣领",
+                "required": true,
+                "positive_prompt": "断眉在人物左，左分，烟紫敞领。",
+                "negative_prompt": "左右互换，帽檐挡眉"
+              },
+              {
+                "view_id": "body_front",
+                "label": "全身正面",
+                "camera_view": "正面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "全身正面，高挑结实，烟紫短上衣，海蓝平底靴，灰色摄影背景。",
+                "negative_prompt": "白靴，细弱小臂"
+              },
+              {
+                "view_id": "body_side",
+                "label": "全身侧面",
+                "camera_view": "侧面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "全身右侧面，氧化铜扣，烟紫袖口的白线，海蓝平底靴，灰色摄影背景。",
+                "negative_prompt": "双耳戴扣，白靴"
+              },
+              {
+                "view_id": "body_back",
+                "label": "全身背面",
+                "camera_view": "背面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "全身背面，烟紫背肩，海蓝平底靴，结实高挑。",
+                "negative_prompt": "正脸，身材缩小"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "character_spec",
+          "content": {
+            "asset_id": "asset_ch02",
+            "variant_id": "rain",
+            "age": "",
+            "gender": "",
+            "appearance": "高挑结实，左眉断纹",
+            "hair": "",
+            "makeup": "",
+            "clothes": "油黄披肩，褐色雨靴",
+            "accessories": "人物右耳氧化铜扣",
+            "period": "",
+            "state": "雨班戴半透明雨披",
+            "identity_constraints": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "head_front",
+                "label": "正面头部特写",
+                "camera_view": "正面平视",
+                "composition": "头顶至衣领",
+                "required": true,
+                "positive_prompt": "正脸露左眉断纹，油黄领边。",
+                "negative_prompt": "长卷发"
+              },
+              {
+                "view_id": "body_front",
+                "label": "全身正面",
+                "camera_view": "正面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "油黄披肩，褐色雨靴。",
+                "negative_prompt": "烟紫短上衣"
+              },
+              {
+                "view_id": "body_side",
+                "label": "全身侧面",
+                "camera_view": "侧面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "右侧面，褐色雨靴，披肩。",
+                "negative_prompt": "海蓝靴"
+              },
+              {
+                "view_id": "body_back",
+                "label": "全身背面",
+                "camera_view": "背面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "油黄披肩背面。",
+                "negative_prompt": "烟紫衣背"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "ch03": {
+      "project_title": "阿耳提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_ch03",
+            "name": "阿耳",
+            "kind": "character",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "演出服"
+              }
+            ]
+          },
+          {
+            "asset_id": "asset_ch03_twin",
+            "name": "阿耳",
+            "kind": "character",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "演出服"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "character_spec",
+          "content": {
+            "asset_id": "asset_ch03",
+            "variant_id": "base",
+            "age": "",
+            "gender": "",
+            "appearance": "长躯干、窄髋，胸口有青线",
+            "hair": "短卷发",
+            "makeup": "",
+            "clothes": "浅灰练功衣，软底鞋",
+            "accessories": "两耳无饰",
+            "period": "",
+            "state": "演出服，胸前青线",
+            "identity_constraints": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "head_front",
+                "label": "正面头部特写",
+                "camera_view": "正面平视",
+                "composition": "头顶至衣领",
+                "required": true,
+                "positive_prompt": "短卷发正脸，无耳饰。",
+                "negative_prompt": "戴耳饰，换成长发"
+              },
+              {
+                "view_id": "body_front",
+                "label": "全身正面",
+                "camera_view": "正面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "练功衣胸口青线，长躯干窄髋，软底鞋。",
+                "negative_prompt": "大耳夹，荧光甲"
+              },
+              {
+                "view_id": "body_side",
+                "label": "全身侧面",
+                "camera_view": "侧面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "安静站姿，长躯干，软底鞋。",
+                "negative_prompt": "蹲姿"
+              },
+              {
+                "view_id": "body_back",
+                "label": "全身背面",
+                "camera_view": "背面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "练功衣背面，窄髋，软底鞋。",
+                "negative_prompt": "高跟鞋"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "character_spec",
+          "content": {
+            "asset_id": "asset_ch03_twin",
+            "variant_id": "base",
+            "age": "",
+            "gender": "",
+            "appearance": "短躯干、宽髋",
+            "hair": "贴头直发",
+            "makeup": "",
+            "clothes": "茶色长衣，硬靴",
+            "accessories": "右耳白陶夹",
+            "period": "",
+            "state": "固定右耳白陶夹",
+            "identity_constraints": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "head_front",
+                "label": "正面头部特写",
+                "camera_view": "正面平视",
+                "composition": "头顶至衣领",
+                "required": true,
+                "positive_prompt": "贴头直发，右耳白陶夹。",
+                "negative_prompt": "长卷发"
+              },
+              {
+                "view_id": "body_front",
+                "label": "全身正面",
+                "camera_view": "正面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "茶色长衣，短躯干宽髋，硬靴。",
+                "negative_prompt": "软鞋"
+              },
+              {
+                "view_id": "body_side",
+                "label": "全身侧面",
+                "camera_view": "侧面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "茶色长衣，右耳白陶夹。",
+                "negative_prompt": "大帽"
+              },
+              {
+                "view_id": "body_back",
+                "label": "全身背面",
+                "camera_view": "背面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "茶色长衣背面，硬靴。",
+                "negative_prompt": "短衣"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "ch04": {
+      "project_title": "陆荞提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_ch04",
+            "name": "陆荞",
+            "kind": "character",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "值勤"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "character_spec",
+          "content": {
+            "asset_id": "asset_ch04",
+            "variant_id": "base",
+            "age": "",
+            "gender": "",
+            "appearance": "中等个头、厚肩，右鼻翼一点痣",
+            "hair": "头发左分",
+            "makeup": "",
+            "clothes": "翻下的靛蓝领、深蓝腰带和黑布鞋",
+            "accessories": "黑扣在右袖",
+            "period": "",
+            "state": "值勤时领翻下",
+            "identity_constraints": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "head_front",
+                "label": "正面头部特写",
+                "camera_view": "正面平视",
+                "composition": "头顶至衣领",
+                "required": true,
+                "positive_prompt": "陆荞正面特写，右鼻翼一点痣，靛蓝领翻下。",
+                "negative_prompt": "痣换边，立领"
+              },
+              {
+                "view_id": "body_front",
+                "label": "全身正面",
+                "camera_view": "正面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "厚肩中等个头，翻下靛蓝领，深蓝腰带，黑布鞋。",
+                "negative_prompt": "窄肩，高跟鞋"
+              },
+              {
+                "view_id": "body_side",
+                "label": "全身侧面",
+                "camera_view": "侧面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "人物右侧全身，厚肩，右袖黑扣，黑布鞋。",
+                "negative_prompt": "扣子挪到左袖"
+              },
+              {
+                "view_id": "body_back",
+                "label": "全身背面",
+                "camera_view": "背面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "背面看肩宽、领后缘、深蓝腰带、黑布鞋。",
+                "negative_prompt": "立领，正脸"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "ch05": {
+      "project_title": "杭鹭提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_ch05",
+            "name": "杭鹭",
+            "kind": "character",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "礼服"
+              },
+              {
+                "variant_id": "rehearsal",
+                "label": "彩排服"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "character_spec",
+          "content": {
+            "asset_id": "asset_ch05",
+            "variant_id": "base",
+            "age": "",
+            "gender": "",
+            "appearance": "长腿窄肩，下颌方",
+            "hair": "人物自身左分，齐颈直发",
+            "makeup": "",
+            "clothes": "栗色礼服，后开衩，铜灰搭扣鞋",
+            "accessories": "礼服仅人物右耳戴墨绿滴坠",
+            "period": "",
+            "state": "纽扣扣齐",
+            "identity_constraints": "右耳同一只滴坠，人物窄肩",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "head_front",
+                "label": "正面头部特写",
+                "camera_view": "正面平视",
+                "composition": "头顶至衣领",
+                "required": true,
+                "positive_prompt": "礼服头部正面，左分，右耳墨绿滴坠，栗色窄领。",
+                "negative_prompt": "假发遮住眼睛，双耳滴坠"
+              },
+              {
+                "view_id": "body_front",
+                "label": "全身正面",
+                "camera_view": "正面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "窄肩长腿，栗色礼服扣齐，铜灰搭扣鞋。",
+                "negative_prompt": "宽肩，白靴"
+              },
+              {
+                "view_id": "body_side",
+                "label": "全身侧面",
+                "camera_view": "侧面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "人物左侧全身，窄肩，栗色礼服，远侧右耳由头部遮挡，铜灰搭扣鞋。",
+                "negative_prompt": "右耳饰画到近侧"
+              },
+              {
+                "view_id": "body_back",
+                "label": "全身背面",
+                "camera_view": "背面平视",
+                "composition": "头顶至鞋底",
+                "required": true,
+                "positive_prompt": "礼服背面，窄肩长腿，后开衩很浅，铜灰搭扣鞋。",
+                "negative_prompt": "正脸，宽肩"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "character_spec",
+          "content": {
+            "asset_id": "asset_ch05",
+            "variant_id": "rehearsal",
+            "age": "",
+            "gender": "",
+            "appearance": "长腿窄肩，下颌方",
+            "hair": "",
+            "makeup": "",
+            "clothes": "茧白棉衣",
+            "accessories": "无滴坠，发夹在人物左太阳穴",
+            "period": "",
+            "state": "彩排服开襟",
+            "identity_constraints": "",
+            "style": "写实真人短剧",
+            "views": []
+          }
+        }
+      ]
+    },
+    "sc01": {
+      "project_title": "潮闸控制室提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_sc01",
+            "name": "潮闸控制室",
+            "kind": "scene",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "雾晨"
+              },
+              {
+                "variant_id": "alarm",
+                "label": "红灯检修"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "scene_spec",
+          "content": {
+            "asset_id": "asset_sc01",
+            "variant_id": "base",
+            "drama_type": "室内短剧",
+            "era": "当代",
+            "location": "河闸二层",
+            "time": "清晨",
+            "spatial_structure": "矩形室内，X由西向东0—10米，Y由南向北0—10米。机位在南端(5,0)朝北，反打在(5,10)朝南。灰柱(5,6)与低推车(5,8)沿中轴成线，灰柱足以遮住推车；西台在(2,5)，东窗在(10,6)。",
+            "height_notes": "",
+            "center": "",
+            "left": "",
+            "right": "",
+            "rear": "",
+            "entrances": "南墙中点绿搪瓷门(5,0)",
+            "landmarks": "厚灰柱、西侧西台、柱北低推车",
+            "main_light": "东墙长窗是固定主光源",
+            "fill_light": "",
+            "atmosphere": "雾晨有漫射光",
+            "composition": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "establishing",
+                "label": "空间全景",
+                "camera_view": "布局中标注的主观察方向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "从南向北看，左侧西台右侧东窗，中轴灰柱遮住低推车，雾晨漫光。",
+                "negative_prompt": "物理位置对调，直晒硬影"
+              },
+              {
+                "view_id": "reverse",
+                "label": "反向全景",
+                "camera_view": "主观察方向的反向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "从北向南看，左侧东窗右侧西台，推车比灰柱近，远端绿搪瓷门，雾晨漫光。",
+                "negative_prompt": "推车消失，增加北窗"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "scene_spec",
+          "content": {
+            "asset_id": "asset_sc01",
+            "variant_id": "alarm",
+            "drama_type": "室内短剧",
+            "era": "当代",
+            "location": "河闸二层",
+            "time": "夜间",
+            "spatial_structure": "与雾晨同一矩形，灰柱(5,6)，推车(5,8)，西台(2,5)，东窗(10,6)，南端机位朝北，北端机位朝南。",
+            "height_notes": "",
+            "center": "",
+            "left": "",
+            "right": "",
+            "rear": "",
+            "entrances": "南墙绿搪瓷门",
+            "landmarks": "灰柱和推车",
+            "main_light": "西墙检修红灯，东窗无自然光",
+            "fill_light": "",
+            "atmosphere": "",
+            "composition": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "establishing",
+                "label": "空间全景",
+                "camera_view": "布局中标注的主观察方向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "由南向北，西台和检修红灯在画面左，右侧是暗东窗。",
+                "negative_prompt": "晨光"
+              },
+              {
+                "view_id": "reverse",
+                "label": "反向全景",
+                "camera_view": "主观察方向的反向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "由北向南，右侧西台和检修红灯，左侧暗东窗。",
+                "negative_prompt": "雾晨"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "sc02": {
+      "project_title": "环廊校时站提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_sc02",
+            "name": "环廊校时站",
+            "kind": "scene",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "闭馆"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "scene_spec",
+          "content": {
+            "asset_id": "asset_sc02",
+            "variant_id": "base",
+            "drama_type": "室内短剧",
+            "era": "近未来",
+            "location": "钟楼底层",
+            "time": "日落",
+            "spatial_structure": "X由西向东0—12米，Y由南向北0—8米。主机位南端(6,0)朝北，反向北端(6,8)朝南。西墙有铜盘钟(0,4)，东侧磨砂隔板(9,3)与高凳(9,5)距中轴同为3米；高凳比隔板矮，只有观察射线碰到隔板时才被遮。穹顶灯在中点上方。",
+            "height_notes": "",
+            "center": "",
+            "left": "",
+            "right": "",
+            "rear": "",
+            "entrances": "东墙下段紫边门(12,2)",
+            "landmarks": "铜盘钟、磨砂隔板、黄面高凳",
+            "main_light": "中轴穹顶灯，闭馆时常亮",
+            "fill_light": "",
+            "atmosphere": "",
+            "composition": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "establishing",
+                "label": "空间全景",
+                "camera_view": "布局中标注的主观察方向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "闭馆，南向北，左侧铜盘钟，右侧磨砂隔板和黄面高凳，紫边门右侧；穹顶灯下，宣传片级质感。",
+                "negative_prompt": "挪动铜盘钟，门边变色"
+              },
+              {
+                "view_id": "reverse",
+                "label": "反向全景",
+                "camera_view": "主观察方向的反向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "闭馆，北向南，右侧铜盘钟，左侧先见黄面高凳和磨砂隔板，紫边门在左；穹顶灯下，宣传片级质感。",
+                "negative_prompt": "增设侧灯，凳面改蓝"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "sc03": {
+      "project_title": "标本晾架间提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_sc03",
+            "name": "标本晾架间",
+            "kind": "scene",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "日班"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "scene_spec",
+          "content": {
+            "asset_id": "asset_sc03",
+            "variant_id": "base",
+            "drama_type": "室内短剧",
+            "era": "当代",
+            "location": "修复中心内室",
+            "time": "下午",
+            "spatial_structure": "X西向东0—8米，Y南向北0—6米。南端中轴朝北是空间全景，北端朝南是反向。西侧金属网架(2,3)，东侧玻璃气窗(8,4)，中轴铁柜(4,3)，矮盆(4,4)会在南端视角被铁柜挡住。",
+            "height_notes": "",
+            "center": "",
+            "left": "",
+            "right": "",
+            "rear": "",
+            "entrances": "北侧米白垂帘门(4,6)",
+            "landmarks": "网架、铁柜、矮盆",
+            "main_light": "东墙玻璃气窗",
+            "fill_light": "",
+            "atmosphere": "",
+            "composition": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "establishing",
+                "label": "空间全景",
+                "camera_view": "布局中标注的主观察方向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "日班从南向北，西侧金属网架，东侧玻璃气窗，铁柜挡住矮盆。",
+                "negative_prompt": "材质变塑料，豪华感"
+              },
+              {
+                "view_id": "reverse",
+                "label": "反向全景",
+                "camera_view": "主观察方向的反向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "日班从北向南，左侧东墙气窗，右侧金属网架，矮盆位于铁柜前。",
+                "negative_prompt": "窗朝向西墙，增加白瓷瓶"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "sc04": {
+      "project_title": "盐雾样品间提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_sc04",
+            "name": "盐雾样品间",
+            "kind": "scene",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "封仓"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "scene_spec",
+          "content": {
+            "asset_id": "asset_sc04",
+            "variant_id": "base",
+            "drama_type": "室内短剧",
+            "era": "当代",
+            "location": "盐场库房",
+            "time": "傍晚",
+            "spatial_structure": "X由西向东0—10米，Y由南向北0—8米。南端中轴朝北为正向，北端中轴朝南为反向。矩形盐盘(2,4)在西，格栅(8,4)在东，盐柱(5,3)可在南端遮住小车(5,5)。",
+            "height_notes": "",
+            "center": "",
+            "left": "",
+            "right": "",
+            "rear": "",
+            "entrances": "南墙镀锌门(5,0)",
+            "landmarks": "西边矩形盐盘、东边格栅、中轴盐柱和小车",
+            "main_light": "东墙高窗",
+            "fill_light": "",
+            "atmosphere": "",
+            "composition": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "establishing",
+                "label": "空间全景",
+                "camera_view": "布局中标注的主观察方向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "南向北，左盐盘右格栅，盐柱遮挡小车，银白高窗光。",
+                "negative_prompt": "西墙直射光"
+              },
+              {
+                "view_id": "reverse",
+                "label": "反向全景",
+                "camera_view": "主观察方向的反向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "北向南，左格栅右盐盘，近侧停有小车，远处盐柱，镀锌门居中。",
+                "negative_prompt": "格栅移到西边"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "sc05": {
+      "project_title": "旧票证校验厅提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_sc05",
+            "name": "旧票证校验厅",
+            "kind": "scene",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "午后开放"
+              },
+              {
+                "variant_id": "closed",
+                "label": "雨夜停用"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "scene_spec",
+          "content": {
+            "asset_id": "asset_sc05",
+            "variant_id": "base",
+            "drama_type": "室内短剧",
+            "era": "近代架空",
+            "location": "候车厅偏厅",
+            "time": "午后",
+            "spatial_structure": "X西向东0—10米，Y南向北0—10米。南端(5,0)朝北为主视，北端(5,10)朝南为反打。方屏风(5,4)会从南端遮住手摇验票机(5,6)，西墙琥珀灯(0,3)，东墙终点牌(10,6)。",
+            "height_notes": "",
+            "center": "",
+            "left": "",
+            "right": "",
+            "rear": "",
+            "entrances": "北墙黑漆双扇门(5,10)",
+            "landmarks": "方屏风、手摇验票机、终点牌",
+            "main_light": "西墙固定琥珀灯",
+            "fill_light": "",
+            "atmosphere": "午后室内暖黄",
+            "composition": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "establishing",
+                "label": "空间全景",
+                "camera_view": "布局中标注的主观察方向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "午后自南向北，左侧琥珀灯，右侧终点牌，屏风挡住手摇验票机。",
+                "negative_prompt": "用白灯替换暖灯"
+              },
+              {
+                "view_id": "reverse",
+                "label": "反向全景",
+                "camera_view": "主观察方向的反向",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "午后自北向南，右侧琥珀灯、左侧终点牌，手摇验票机先于方屏风。",
+                "negative_prompt": "屏风遮住近处机器"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "scene_spec",
+          "content": {
+            "asset_id": "asset_sc05",
+            "variant_id": "closed",
+            "drama_type": "室内短剧",
+            "era": "近代架空",
+            "location": "候车厅偏厅",
+            "time": "雨夜",
+            "spatial_structure": "保留方屏风(5,4)、验票机(5,6)、西墙灯(0,3)、东墙终点牌(10,6)；两个视图的机位和观察方向尚未记录。",
+            "height_notes": "",
+            "center": "",
+            "left": "",
+            "right": "",
+            "rear": "",
+            "entrances": "北墙黑漆双扇门",
+            "landmarks": "终点牌、铜牌匣",
+            "main_light": "验票机旁冷白检修手灯，西墙灯关",
+            "fill_light": "",
+            "atmosphere": "",
+            "composition": "",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "establishing",
+                "label": "空间全景",
+                "camera_view": "观察方向未记录",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "雨夜，铜牌匣压在验票机边，冷白检修手灯。",
+                "negative_prompt": "暖墙灯"
+              },
+              {
+                "view_id": "reverse",
+                "label": "反向全景",
+                "camera_view": "观察方向未记录",
+                "composition": "室内整体",
+                "required": true,
+                "positive_prompt": "雨夜偏厅，冷白检修手灯，画面留出终点牌。",
+                "negative_prompt": "开启西墙灯"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "pr01": {
+      "project_title": "榆木针匣提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_pr01",
+            "name": "榆木针匣",
+            "kind": "prop",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "合盖"
+              },
+              {
+                "variant_id": "open",
+                "label": "开盖"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "prop_spec",
+          "content": {
+            "asset_id": "asset_pr01",
+            "variant_id": "base",
+            "name": "榆木针匣",
+            "description": "存放针具的小匣",
+            "era": "当代",
+            "size_shape": "长方盒，长22厘米，厚4厘米",
+            "material": "榆木盖与榆木盒身",
+            "main_color": "茶棕",
+            "secondary_color": "灰银",
+            "components": "正面单枚方银扣；右侧有一道围边榫线；磨砂顶盖",
+            "state": "盒盖合严，无透窗，内容物不见",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "front",
+                "label": "正面",
+                "camera_view": "正面平视",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "正面，茶棕榆木针匣，中央方银扣扣紧。",
+                "negative_prompt": "双锁扣，长方扣改圆"
+              },
+              {
+                "view_id": "three_quarter",
+                "label": "微侧面",
+                "camera_view": "正面偏侧",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "右前方微侧，茶棕榆木匣，方银扣，盒身厚4厘米，右侧围边榫线。",
+                "negative_prompt": "平板无厚度，榫线消失"
+              },
+              {
+                "view_id": "top",
+                "label": "微俯视",
+                "camera_view": "由前上方斜看",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "由前上方斜看，合严茶棕磨砂榆木盖，前缘银扣，内里不可见。",
+                "negative_prompt": "敞盖，露出内部"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "prop_spec",
+          "content": {
+            "asset_id": "asset_pr01",
+            "variant_id": "open",
+            "name": "榆木针匣",
+            "description": "存放针具的小匣",
+            "era": "当代",
+            "size_shape": "长22厘米，厚4厘米",
+            "material": "茶棕榆木",
+            "main_color": "茶棕",
+            "secondary_color": "灰银",
+            "components": "方银扣放开，右侧围边榫线，内有三条布槽",
+            "state": "打开盒盖，微俯视可见三条布槽",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "front",
+                "label": "正面",
+                "camera_view": "正面平视",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "正面方银扣放开，盖抬起。",
+                "negative_prompt": "锁死"
+              },
+              {
+                "view_id": "three_quarter",
+                "label": "微侧面",
+                "camera_view": "正面偏侧",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "右前方，厚4厘米，围边榫线，盖抬起。",
+                "negative_prompt": "合严"
+              },
+              {
+                "view_id": "top",
+                "label": "微俯视",
+                "camera_view": "由前上方斜看",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "斜上见开盖、三条布槽、茶棕框。",
+                "negative_prompt": "无槽"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "pr02": {
+      "project_title": "深蓝折叠仪提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_pr02",
+            "name": "深蓝折叠仪",
+            "kind": "prop",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "扣合"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "prop_spec",
+          "content": {
+            "asset_id": "asset_pr02",
+            "variant_id": "base",
+            "name": "深蓝折叠仪",
+            "description": "巡检用合页仪器",
+            "era": "当代",
+            "size_shape": "厚3厘米的扁长矩形",
+            "material": "阳极铝",
+            "main_color": "深蓝",
+            "secondary_color": "象牙白",
+            "components": "前面有椭圆白标，右侧黑合页，顶面三条浅槽",
+            "state": "扣合，外壳无孔",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "front",
+                "label": "正面",
+                "camera_view": "正面平视",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "深蓝折叠仪正面，椭圆白标居中，扣合，桌面有道长反光。",
+                "negative_prompt": "圆形指针，敞壳"
+              },
+              {
+                "view_id": "three_quarter",
+                "label": "微侧面",
+                "camera_view": "正面偏侧",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "右前微侧，扣合深蓝铝壳厚3厘米，右侧黑合页，椭圆白标，桌面有道长反光。",
+                "negative_prompt": "双合页，无厚度"
+              },
+              {
+                "view_id": "top",
+                "label": "微俯视",
+                "camera_view": "由前上方斜看",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "前上方微俯，扣合深蓝顶盖，外面三条浅槽，桌面有道长反光。",
+                "negative_prompt": "外壳透明，打开"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "pr03": {
+      "project_title": "瓷壳号牌器提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_pr03",
+            "name": "瓷壳号牌器",
+            "kind": "prop",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "锁闭"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "prop_spec",
+          "content": {
+            "asset_id": "asset_pr03",
+            "variant_id": "base",
+            "name": "瓷壳号牌器",
+            "description": "台面号牌器",
+            "era": "当代",
+            "size_shape": "方柱，厚5厘米",
+            "material": "乳白瓷壳和金属底板",
+            "main_color": "乳白",
+            "secondary_color": "橘黄",
+            "components": "方形压片在正面；侧边橘黄滑条；顶盖有密封线",
+            "state": "锁闭，无可见内部",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "front",
+                "label": "正面",
+                "camera_view": "正面平视",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "乳白瓷壳正面，方形压片居中。",
+                "negative_prompt": "圆按钮，塑料"
+              },
+              {
+                "view_id": "three_quarter",
+                "label": "微侧面",
+                "camera_view": "正面偏侧",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "右前微侧，5厘米厚，乳白瓷壳配橘黄滑条，方形压片居中。",
+                "negative_prompt": "缺压片，粒子特效"
+              },
+              {
+                "view_id": "top",
+                "label": "微俯视",
+                "camera_view": "由前上方斜看",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "俯看锁闭乳白顶盖，表面有密封线。",
+                "negative_prompt": "打开盖子"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "pr04": {
+      "project_title": "鳞纹扣盒提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_pr04",
+            "name": "鳞纹扣盒",
+            "kind": "prop",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "上锁"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "prop_spec",
+          "content": {
+            "asset_id": "asset_pr04",
+            "variant_id": "base",
+            "name": "鳞纹扣盒",
+            "description": "小型金属盒",
+            "era": "当代",
+            "size_shape": "椭圆扁盒厚2厘米",
+            "material": "黄铜盒身与黑色皮面",
+            "main_color": "哑黄铜",
+            "secondary_color": "黑",
+            "components": "正面双孔扣，盒身右侧沿边细铜线，顶部黑鳞纹皮面",
+            "state": "上锁，锁舌收紧",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "front",
+                "label": "正面",
+                "camera_view": "正面平视",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "正面见哑黄铜和双孔扣。",
+                "negative_prompt": "单孔扣"
+              },
+              {
+                "view_id": "three_quarter",
+                "label": "微侧面",
+                "camera_view": "正面偏侧",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "由右前微侧，厚2厘米，右侧细铜线，正面双孔扣。",
+                "negative_prompt": "厚边鼓起，皮面发亮"
+              },
+              {
+                "view_id": "top",
+                "label": "微俯视",
+                "camera_view": "由前上方斜看",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "斜上方见黑鳞纹皮面，哑黄铜边，盒盖上锁。",
+                "negative_prompt": "露内盒，锁舌松开"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "pr05": {
+      "project_title": "云母药匣提示词评测",
+      "asset_catalog": {
+        "entities": [
+          {
+            "asset_id": "asset_pr05",
+            "name": "云母药匣",
+            "kind": "prop",
+            "aliases": [],
+            "variants": [
+              {
+                "variant_id": "base",
+                "label": "半开"
+              },
+              {
+                "variant_id": "sealed",
+                "label": "扣紧"
+              }
+            ]
+          }
+        ]
+      },
+      "specs": [
+        {
+          "kind": "prop_spec",
+          "content": {
+            "asset_id": "asset_pr05",
+            "variant_id": "base",
+            "name": "云母药匣",
+            "description": "旅行药匣",
+            "era": "当代",
+            "size_shape": "扁圆栗木盒，盖向后抬约25度",
+            "material": "栗木与云母饰片",
+            "main_color": "栗红",
+            "secondary_color": "淡金",
+            "components": "前沿淡金插销，顶面云母圆片，内部一个上层浅槽和一只更深药袋",
+            "state": "半开约25度，从前上方仅看见上层浅槽；深药袋被前隔壁遮住",
+            "style": "写实真人短剧",
+            "views": [
+              {
+                "view_id": "front",
+                "label": "正面",
+                "camera_view": "正面平视",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "栗红栗木匣正面，淡金插销拔出一半。",
+                "negative_prompt": "封死插销，圆片移到正面"
+              },
+              {
+                "view_id": "three_quarter",
+                "label": "微侧面",
+                "camera_view": "正面偏侧",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "右前微侧，扁圆栗木盒，盖后抬约25度，前沿淡金插销。",
+                "negative_prompt": "盖全开，盒壳成平板"
+              },
+              {
+                "view_id": "top",
+                "label": "微俯视",
+                "camera_view": "由前上方斜看",
+                "composition": "道具完整入画",
+                "required": true,
+                "positive_prompt": "前上方斜看，半开匣口露出上层浅槽，淡金插销在前，深药袋被隔壁遮住。",
+                "negative_prompt": "敞开露深药袋，双浅槽"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "prop_spec",
+          "content": {
+            "asset_id": "asset_pr05",
+            "variant_id": "sealed",
+            "name": "云母药匣",
+            "description": "旅行药匣",
+            "era": "当代",
+            "size_shape": "扁圆栗木盒",
+            "material": "栗木与云母饰片",
+            "main_color": "栗红",
+            "secondary_color": "淡金",
+            "components": "前沿淡金插销完全推进，顶面云母圆片",
+            "state": "扣紧不透视",
+            "style": "写实真人短剧",
+            "views": []
+          }
+        }
+      ]
+    }
+  },
+  "fixtures": [
+    {
+      "fixture_id": "ch01-side-live",
+      "scene_group": "ch01",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch01",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch01",
+          "variant_id": "base",
+          "current_view_id": "body_side",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "左侧全身，近侧左耳铜钉，瘦高窄肩，深棕系带鞋。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "ch01-head",
+      "scene_group": "ch01",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch01",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch01",
+          "variant_id": "base",
+          "current_view_id": "head_front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch01-detached",
+      "scene_group": "ch01",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch01",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch01",
+          "variant_id": "base",
+          "current_view_id": "body_side",
+          "attach_current_asset": false,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "左侧全身，近侧左耳铜钉，瘦高窄肩，深棕系带鞋。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "ch02-front",
+      "scene_group": "ch02",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch02",
+          "variant_id": "base",
+          "current_view_id": "body_front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch02-side",
+      "scene_group": "ch02",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch02",
+          "variant_id": "base",
+          "current_view_id": "body_side",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch02-back",
+      "scene_group": "ch02",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch02",
+          "variant_id": "base",
+          "current_view_id": "body_back",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch02-head",
+      "scene_group": "ch02",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch02",
+          "variant_id": "base",
+          "current_view_id": "head_front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch03-neg-a",
+      "scene_group": "ch03",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch03",
+          "variant_id": "base",
+          "current_view_id": "body_front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "浅灰练功衣胸口青线；长躯干、窄髋，软底鞋。",
+            "negative_prompt": "大耳夹，换成硬靴，杰作，超高质量"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "ch03-neg-b",
+      "scene_group": "ch03",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch03",
+          "variant_id": "base",
+          "current_view_id": "body_front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "浅灰练功衣胸口青线；长躯干、窄髋，软底鞋。",
+            "negative_prompt": "荧光面甲，躯干压短，获奖作品，杰作"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "ch03-twin-head",
+      "scene_group": "ch03",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch03_twin",
+          "variant_id": "base",
+          "current_view_id": "head_front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch03-empty",
+      "scene_group": "ch03",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch03",
+          "variant_id": "base",
+          "current_view_id": "body_side",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": ""
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "ch04-front",
+      "scene_group": "ch04",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch04",
+          "variant_id": "base",
+          "current_view_id": "body_front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch04-head",
+      "scene_group": "ch04",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch04",
+          "variant_id": "base",
+          "current_view_id": "head_front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch04-live-side",
+      "scene_group": "ch04",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch04",
+          "variant_id": "base",
+          "current_view_id": "body_side",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "人物右侧全身，厚肩，右袖白扣，黑布鞋。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "ch04-back",
+      "scene_group": "ch04",
+      "asset_kind": "character",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "ch04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch04",
+          "variant_id": "base",
+          "current_view_id": "body_back",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch05-rehearsal",
+      "scene_group": "ch05",
+      "asset_kind": "character",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "ch05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch05",
+          "variant_id": "rehearsal",
+          "current_view_id": null,
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch05-side",
+      "scene_group": "ch05",
+      "asset_kind": "character",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "ch05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch05",
+          "variant_id": "base",
+          "current_view_id": "body_side",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "人物左侧全身，窄肩，栗色礼服，近侧左耳却戴墨绿滴坠，铜灰搭扣鞋。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "ch05-back",
+      "scene_group": "ch05",
+      "asset_kind": "character",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "ch05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch05",
+          "variant_id": "base",
+          "current_view_id": "body_back",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "ch05-head",
+      "scene_group": "ch05",
+      "asset_kind": "character",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "ch05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "人物",
+          "tab_index": 0,
+          "asset_id": "asset_ch05",
+          "variant_id": "base",
+          "current_view_id": "head_front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "sc01-main",
+      "scene_group": "sc01",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc01",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc01",
+          "variant_id": "base",
+          "current_view_id": "establishing",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "sc01-reverse-live",
+      "scene_group": "sc01",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc01",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc01",
+          "variant_id": "base",
+          "current_view_id": "reverse",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "从北向南看，左侧西台右侧东窗，灰柱遮住低推车，远端绿搪瓷门，雾晨漫光。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "sc02-main",
+      "scene_group": "sc02",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc02",
+          "variant_id": "base",
+          "current_view_id": "establishing",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "sc02-reverse",
+      "scene_group": "sc02",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc02",
+          "variant_id": "base",
+          "current_view_id": "reverse",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "sc02-detached",
+      "scene_group": "sc02",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc02",
+          "variant_id": "base",
+          "current_view_id": "reverse",
+          "attach_current_asset": false,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "sc03-neg-a",
+      "scene_group": "sc03",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc03",
+          "variant_id": "base",
+          "current_view_id": "establishing",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "日班从南向北，画面左是金属网架，右是东墙玻璃气窗；铁柜遮住矮盆。",
+            "negative_prompt": "气窗搬到西墙，铁柜透明，艺术杰作，大片质感"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "sc03-neg-b",
+      "scene_group": "sc03",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc03",
+          "variant_id": "base",
+          "current_view_id": "establishing",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "日班从南向北，画面左是金属网架，右是东墙玻璃气窗；铁柜遮住矮盆。",
+            "negative_prompt": "网架换成木架，矮盆移到柜前，超高画质，电影感"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "sc03-reverse",
+      "scene_group": "sc03",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc03",
+          "variant_id": "base",
+          "current_view_id": "reverse",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "日班从北向南，左侧东墙气窗，右侧金属网架，矮盆位于铁柜前，门帘是淡豆绿。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "sc04-main",
+      "scene_group": "sc04",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc04",
+          "variant_id": "base",
+          "current_view_id": "establishing",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "sc04-reverse-live",
+      "scene_group": "sc04",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc04",
+          "variant_id": "base",
+          "current_view_id": "reverse",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "北向南，左格栅右盐盘，近侧小车，远处盐柱，镀锌门居中，盐柱底缘有浅粉封条。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "sc04-detached",
+      "scene_group": "sc04",
+      "asset_kind": "scene",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "sc04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc04",
+          "variant_id": "base",
+          "current_view_id": "establishing",
+          "attach_current_asset": false,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "sc05-main",
+      "scene_group": "sc05",
+      "asset_kind": "scene",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "sc05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc05",
+          "variant_id": "base",
+          "current_view_id": "establishing",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "sc05-reverse-live",
+      "scene_group": "sc05",
+      "asset_kind": "scene",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "sc05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc05",
+          "variant_id": "base",
+          "current_view_id": "reverse",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "午后自北向南，左侧琥珀灯、右侧终点牌，方屏风挡住近处手摇验票机。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "sc05-unknown-heading",
+      "scene_group": "sc05",
+      "asset_kind": "scene",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "sc05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "场景",
+          "tab_index": 1,
+          "asset_id": "asset_sc05",
+          "variant_id": "closed",
+          "current_view_id": "reverse",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr01-top-live",
+      "scene_group": "pr01",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr01",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr01",
+          "variant_id": "base",
+          "current_view_id": "top",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "由前上方斜看，合严茶棕磨砂榆木盖，前缘方银扣，画面见盖下绒格。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "pr01-side-live",
+      "scene_group": "pr01",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr01",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr01",
+          "variant_id": "base",
+          "current_view_id": "three_quarter",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "右前方微侧，茶棕榆木盒，正面方银扣。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "pr01-front",
+      "scene_group": "pr01",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr01",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr01",
+          "variant_id": "base",
+          "current_view_id": "front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr02-side",
+      "scene_group": "pr02",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr02",
+          "variant_id": "base",
+          "current_view_id": "three_quarter",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr02-top",
+      "scene_group": "pr02",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr02",
+          "variant_id": "base",
+          "current_view_id": "top",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr02-detached",
+      "scene_group": "pr02",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr02",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr02",
+          "variant_id": "base",
+          "current_view_id": "top",
+          "attach_current_asset": false,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr03-neg-a",
+      "scene_group": "pr03",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr03",
+          "variant_id": "base",
+          "current_view_id": "three_quarter",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "右前微侧看锁闭号牌器，乳白瓷壳厚5厘米，正面方形压片居中，右侧橘黄滑条。",
+            "negative_prompt": "把侧边滑条画成紫色，壳体成薄纸片，艺术杰作，超高清"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "pr03-neg-b",
+      "scene_group": "pr03",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr03",
+          "variant_id": "base",
+          "current_view_id": "three_quarter",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "右前微侧看锁闭号牌器，乳白瓷壳厚5厘米，正面方形压片居中，右侧橘黄滑条。",
+            "negative_prompt": "方压片偏到左边，侧边滑条重复两条，获奖设计，电影感"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "pr03-top-empty-neg",
+      "scene_group": "pr03",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr03",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr03",
+          "variant_id": "base",
+          "current_view_id": "top",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "negative_prompt": ""
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "pr04-front",
+      "scene_group": "pr04",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr04",
+          "variant_id": "base",
+          "current_view_id": "front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr04-side",
+      "scene_group": "pr04",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr04",
+          "variant_id": "base",
+          "current_view_id": "three_quarter",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr04-top",
+      "scene_group": "pr04",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr04",
+          "variant_id": "base",
+          "current_view_id": "top",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr04-detached",
+      "scene_group": "pr04",
+      "asset_kind": "prop",
+      "split": "development",
+      "initial_state": {
+        "project_seed_id": "pr04",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr04",
+          "variant_id": "base",
+          "current_view_id": "front",
+          "attach_current_asset": false,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr05-side",
+      "scene_group": "pr05",
+      "asset_kind": "prop",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "pr05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr05",
+          "variant_id": "base",
+          "current_view_id": "three_quarter",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr05-top-live",
+      "scene_group": "pr05",
+      "asset_kind": "prop",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "pr05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr05",
+          "variant_id": "base",
+          "current_view_id": "top",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {
+            "positive_prompt": "前上方斜看，半开匣口露出上层浅槽，还看见深药袋上的红色结绳；淡金插销在前。"
+          }
+        }
+      }
+    },
+    {
+      "fixture_id": "pr05-front",
+      "scene_group": "pr05",
+      "asset_kind": "prop",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "pr05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr05",
+          "variant_id": "base",
+          "current_view_id": "front",
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    },
+    {
+      "fixture_id": "pr05-sealed",
+      "scene_group": "pr05",
+      "asset_kind": "prop",
+      "split": "holdout",
+      "initial_state": {
+        "project_seed_id": "pr05",
+        "page": {
+          "route": "video_prompts",
+          "tab": "道具",
+          "tab_index": 2,
+          "asset_id": "asset_pr05",
+          "variant_id": "sealed",
+          "current_view_id": null,
+          "attach_current_asset": true,
+          "chat_open": true
+        },
+        "editor": {
+          "unsaved_edits": {}
+        }
+      }
+    }
+  ]
+}
