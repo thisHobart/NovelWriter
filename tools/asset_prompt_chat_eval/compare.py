@@ -48,12 +48,17 @@ def compare(before: dict[str, dict], after: dict[str, dict]) -> dict:
     before_metrics: dict[str, Counter] = {}
     after_metrics: dict[str, Counter] = {}
     changes = []
+    different_automated_judges = []
     groups: dict[str, list[str]] = {"recovered": [], "regressed": [], "still_failing": []}
     for case_id, new in after.items():
         old = before[case_id]
-        for key in ("scorer_version", "judge_config"):
+        for key in ("scorer_version", "review_protocol"):
             if old.get(key) != new.get(key):
                 raise ValueError(f"{case_id}: cannot compare different {key}")
+        if old.get("judge_config") != new.get("judge_config"):
+            if not old.get("review_protocol"):
+                raise ValueError(f"{case_id}: automated judge changed without shared review")
+            different_automated_judges.append(case_id)
         old_metrics, new_metrics = old["metric_results"], new["metric_results"]
         old_checks, new_checks = old["check_results"], new["check_results"]
         if old_metrics.keys() != new_metrics.keys() or old_checks.keys() != new_checks.keys():
@@ -80,11 +85,14 @@ def compare(before: dict[str, dict], after: dict[str, dict]) -> dict:
                 "after_run_id": new["run_id"],
                 "before_task": old_task,
                 "after_task": new_task,
+                "before_terminal_status": old["terminal_status"],
+                "after_terminal_status": new["terminal_status"],
                 "changed_checks": changed_checks,
             })
     return {
         "compared_cases": len(after),
         **groups,
+        "different_automated_judges": different_automated_judges,
         "metrics": {
             name: {
                 "before": count_verdicts(counts, adverse=name == "unsupported_claim_rate"),

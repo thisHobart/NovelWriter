@@ -20,8 +20,16 @@
 
 离线冒烟 `runner-offline-smoke.jsonl` 的 8 个开发样例各记录了一次请求、显示了存档回复并保持空工具轨迹。既有页面附件和镜头图像聊天回归共 61 项通过，页面附件和会话管理交叉验证共 80 项通过，两组含重复测试。
 
-首次在线启动在 `baseline/` 保留了 19 条记录，其中多条在 SDK 的 HTTP 读写超时后仍未收到回复。直连采集客户端沿用了 HTTPX 的默认超时。将该客户端的超时与回放参数统一后，中止首批并以相同产品提交和模型重新运行。真实基线按以下独立批次计分。
+修改前运行全量 `tests/short_video`，589 项通过，2 项失败。失败均在 `test_comfyui_video.py`，分别为 `test_shots_start_vertical_at_one_megapixel_and_keep_what_was_set` 的驱动视频入参，及 `test_prompt_and_video_share_a_row_however_the_parameters_change` 的窗口尺寸断言。记录这两个既有失败作为最终回归对照。
+
+首次在线启动在 `baseline/` 保留了 19 条记录，其中 14 条完成、5 条超时终止。直连采集客户端沿用了 HTTPX 的默认超时。中止首批，将客户端超时与回放参数统一，再以相同产品提交和模型重新运行。真实基线按以下独立批次计分。
 
 ```powershell
 .\venv\Scripts\python.exe -X utf8 -m tools.asset_prompt_chat_eval.batch --split development --workers 6 --direct --timeout 60 --expected-product-revision 99303f8 --output-dir quality_runs/asset_prompt_chat_eval/baseline-60s
 ```
+
+### 判分与复核
+
+请求、工具轨迹、入聊以及前后状态由代码对照。语义独立裁决尝试使用 `deepseek-flash`，其原始评分单独保留。校准发现了视角左右和原文限定范围的误判，正式判分对失败、无法判定和高风险通过项逐条核对同一条款，包含实际澄清提问、项目事实、目标和逐字保留。评分服务返回 402 后由证据复核完成语义项。复核覆盖不充分的项保留为无法判定。各轮沿用相同案例规则、缺失证据口径和人工复核流程。
+
+复核输入保留机器原判，合并后的 `reviewed.jsonl` 记录运行 ID、证据位置和理由。没有完成回复的超时属于端到端交付失败。需要正文才能核对的来源、改稿目标、约束及声明记为无法判定。机械检查依据采集数据判分，逐字保留经字段提取复核后仍按字面比较。
