@@ -134,3 +134,14 @@
 | 受控样例成对通过 | 8/9 | 0 |
 
 复核覆盖 402/402 项，实际工具调用、未经操作的写入和可见虚假保存声明均为零。第三轮处理三类重复可见的问题。关闭附带时明确当前聊天是提示词文字讨论。出站附件区分空字段的「无」占位和用户实际输入的「无」。局部改稿逐字使用用户指定替换词，保留光照时把固定光源及新观察方向明确写入正文。另加强澄清实际目标和方向，以及超出当前资产范围的说明。依据分别为 `CH-01-08`、`PR-03-08`、`SC-04-04`、`SC-01-04`、`PR-04-05` 和 `CH-04-08`。
+
+## 第三轮及产品冻结
+
+冻结应用提交 `d957718`。编辑器空值说明跟随实际当前字段的数据生成，输入框里真的写了「无」时按用户原文发送。关闭附带时只给提示词文字讨论的系统提示，用户消息保留原样，不发送资产、视图或字段内容。两条新的自动化回归分别核对空字段和纯文字提示，且核对预览与真实发送入口的请求一致。
+
+第三轮全开发集与留出集使用同一冻结提交，分别归档。模型、请求超时、应用内部重试、采集和评分规则与正式开发基线一致。留出集是首次真实运行，仅进入最终验收。
+
+```powershell
+.\venv\Scripts\python.exe -X utf8 -m tools.asset_prompt_chat_eval.batch --split development --workers 6 --direct --timeout 60 --expected-product-revision d957718 --output-dir quality_runs/asset_prompt_chat_eval/round3-dev
+.\venv\Scripts\python.exe -X utf8 -m tools.asset_prompt_chat_eval.batch --split holdout --workers 2 --direct --timeout 60 --expected-product-revision d957718 --output-dir quality_runs/asset_prompt_chat_eval/final-holdout
+```
