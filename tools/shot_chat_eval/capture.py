@@ -188,7 +188,11 @@ class Capture:
             return result
 
         def direct_client(*args: Any, **kwargs: Any) -> AsyncOpenAI:
-            return make_client(*args, **kwargs, http_client=httpx.AsyncClient(trust_env=False))
+            return make_client(
+                *args,
+                **kwargs,
+                http_client=httpx.AsyncClient(trust_env=False, timeout=self.timeout),
+            )
 
         with ExitStack() as patches:
             patches.enter_context(patch.object(AsyncCompletions, "create", new=observed_create))

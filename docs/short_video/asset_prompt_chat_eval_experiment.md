@@ -18,8 +18,10 @@
 
 ### 回放验证与真实运行
 
-离线冒烟 `runner-offline-smoke.jsonl` 的 8 个开发样例各记录了一次请求、显示了存档回复并保持空工具轨迹。既有页面附件和镜头图像聊天回归共 61 项通过，页面附件和会话管理交叉验证共 80 项通过，两组含重复测试。真实基线只统计下面的在线开发集批次。
+离线冒烟 `runner-offline-smoke.jsonl` 的 8 个开发样例各记录了一次请求、显示了存档回复并保持空工具轨迹。既有页面附件和镜头图像聊天回归共 61 项通过，页面附件和会话管理交叉验证共 80 项通过，两组含重复测试。
+
+首次在线启动在 `baseline/` 保留了 19 条记录，其中多条在 SDK 的 HTTP 读写超时后仍未收到回复。直连采集客户端沿用了 HTTPX 的默认超时。将该客户端的超时与回放参数统一后，中止首批并以相同产品提交和模型重新运行。真实基线按以下独立批次计分。
 
 ```powershell
-.\venv\Scripts\python.exe -X utf8 -m tools.asset_prompt_chat_eval.batch --split development --workers 6 --direct --expected-product-revision 99303f8 --output-dir quality_runs/asset_prompt_chat_eval/baseline
+.\venv\Scripts\python.exe -X utf8 -m tools.asset_prompt_chat_eval.batch --split development --workers 6 --direct --timeout 60 --expected-product-revision 99303f8 --output-dir quality_runs/asset_prompt_chat_eval/baseline-60s
 ```
