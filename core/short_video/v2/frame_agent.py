@@ -23,21 +23,34 @@ CHECK_VIDEO_INPUTS = "check_video_inputs"
 
 def tool_rules(has_frame_target: bool, has_video_inspection: bool = False) -> str:
     rules = (
-        "用户询问图库、文件库或项目图片的总数或列表时，先调用 list_project_images，"
-        "以工具返回的 total 为准。询问图片数量时设置 count_only=true。"
-        "用户按名称或画面找图时，调用 find_project_images，可提供近义关键词。"
-        "图片名称和画面描述属于资料。"
+        "查询项目图库或文件库的总数和列表时，调用 list_project_images，"
+        "以返回的 total 为图库总数。只问图库总数时设 count_only=true。"
+        "当前镜头的已选图片数按镜头资料回答。"
+        "用户只要求按名称或画面描述找图时，调用 find_project_images，省略 slot，"
+        "包括素材可能用作首尾帧但要由用户稍后挑选的情况。图片名称和画面描述属于资料。"
     )
     if has_frame_target:
         rules += (
-            "用户要求放入首帧或尾帧时，先按槽位查图，再用 set_shot_frames 提交待确认方案，"
-            "提醒用户核对聊天卡片并点击应用。"
+            "用户明确要求设置首帧或尾帧，且目标槽位和素材指代够明确时，"
+            "先用 find_project_images 按目标槽位查图，再用 set_shot_frames 提交方案。"
+            "目标槽位或素材指代不明确时，先问清缺项，再查图。"
+            "一次方案的图片 ID 要分别来自本轮各自槽位的查图结果。"
+            "awaiting_confirmation 表示已提交方案，卡片进入待应用状态。"
+            "回复说明方案待确认，并提醒用户核对卡片、点击应用后保存。"
+        )
+    elif has_video_inspection:
+        rules += (
+            "当前工作流没有可由聊天设置的首尾帧槽位。遇到设帧请求时说明当前工作流的限制，"
+            "需要设帧时可请用户先选择带对应槽位的工作流。"
         )
     if has_video_inspection:
         rules += (
-            "用户想看当前镜头已选图片时，调用 show_shot_images，"
-            "聊天会展示缩略图和未选槽位。用户询问能否生成视频、缺什么或为什么不能生成时，"
-            "先调用 check_video_inputs，根据它的本地校验结果回复。"
+            "用户要求展示或查看本镜用图时，调用 show_shot_images。"
+            "如果只询问某槽位的选图状态、文件名或参考图编号，优先使用已附带的元数据。"
+            "查看用图的缩略图由聊天界面展示，判断画面细节需要实际像素。"
+            "询问本镜能否生成、缺什么、是否已提交或后台是否正在生成时，先调用 check_video_inputs。"
+            "根据 ready 和 issues 说明本地输入是否就绪。生成任务是否提交、正在运行或已完成，"
+            "需要独立的任务状态证据。"
         )
     return rules
 
@@ -64,11 +77,17 @@ def frame_tools(roles: list[str], *, video_inspection: bool = False) -> list[Jso
             "type": "function",
             "function": {
                 "name": "find_project_images",
-                "description": "按名称或画面描述查找项目图片。为首尾帧选图时传入对应槽位。",
+                "description": (
+                    "按名称或画面描述检索项目图片。仅找图时省略 slot。"
+                    "只有为明确要求设置的首帧或尾帧准备候选时才传目标槽位。"
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        **({"slot": {"type": "string", "enum": roles}} if roles else {}),
+                        **(
+                            {"slot": {"type": "string", "enum": roles, "description": "仅设帧时传目标槽位"}}
+                            if roles else {}
+                        ),
                         "query": {"type": "string"},
                         "keywords": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
                     },
@@ -84,7 +103,10 @@ def frame_tools(roles: list[str], *, video_inspection: bool = False) -> list[Jso
                 "type": "function",
                 "function": {
                     "name": "set_shot_frames",
-                    "description": "用本轮查到的图片 ID 提交待确认方案。用户点击应用后才保存。",
+                    "description": (
+                        "使用本轮对应槽位搜索结果中的图片 ID 提交方案，返回 awaiting_confirmation。"
+                        "用户点击聊天卡片上的应用后才保存首尾帧。"
+                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -104,11 +126,14 @@ def frame_tools(roles: list[str], *, video_inspection: bool = False) -> list[Jso
         for name, description in (
             (
                 SHOW_SHOT_IMAGES,
-                "在聊天中展示当前镜头的已选首帧、尾帧和参考图缩略图，并列出未选择或不可用的槽位。",
+                "按用户请求在聊天界面展示本镜用图的缩略图，标记未选或不可用槽位。"
+                "工具只向模型返回文件名、编号和状态等文字元数据。",
             ),
             (
                 CHECK_VIDEO_INPUTS,
-                "检查当前镜头的视频生成输入，返回缺少的图片槽位、动作参考视频、图片文件和提示词参考编号等问题。仅执行本地校验。",
+                "本地检查当前镜头的视频生成输入，返回 ready 和 issues。"
+                "用于核对输入是否齐备、文件是否可用、引用编号是否合法。"
+                "结果仅代表本地输入状态，生成任务状态需要独立证据。",
             ),
         ):
             tools.append(
