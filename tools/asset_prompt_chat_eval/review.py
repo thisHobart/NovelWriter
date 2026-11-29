@@ -164,7 +164,6 @@ def use_review(e: Evidence, check: dict, old: dict, reviewed: dict) -> Verdict:
 
 def review_run(case: dict, e: Evidence, row: dict, reviews: list[dict]) -> dict:
     output = deepcopy(row)
-    output["review_protocol"] = REVIEW_PROTOCOL["id"]
     checks = by_unique(case["checks"], "id")
     original = row["check_results"]
     for reviewer in by_unique(reviews, "check_id").values():
@@ -248,7 +247,7 @@ def main() -> None:
             fixture = fixtures[case["fixture_id"]]
             seed = manifest["project_seeds"][fixture["initial_state"]["project_seed_id"]]
             score = review_run(case, Evidence(case, fixture, seed, run), score, reviewed_by_case[case_id])
-        output.append(score)
+        output.append({**score, "review_protocol": REVIEW_PROTOCOL["id"]})
     write_rows(args.output, output)
     report = summarize(output, list(cases.values()))
     coverage = {}
