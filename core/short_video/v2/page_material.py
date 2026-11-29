@@ -211,19 +211,33 @@ def shot_video_label(number: int) -> str:
 def shot_video_intent(question: str) -> str:
     """Route requests to write text while leaving discussion and video submission in chat."""
     question = question.strip()
-    if re.search(r"先(?:只)?(?:讨论|分析|解释)|(?:先|暂时)?(?:别|不用|不需要)(?:写稿|出稿|写提示词|生成提示词)", question):
+    if re.search(
+        r"先(?:只)?(?:讨论|分析|解释|聊聊|说说)|"
+        r"(?:先|暂时)?(?:别|不用|不需要)(?:写稿|出稿|写提示词|生成提示词)",
+        question,
+    ):
         return ""
     if re.search(r"^(?:为什么|如何|怎么|什么是|请解释|解释一下|请分析|分析一下|能不能生成视频)", question):
         return ""
-    edit = re.search(r"改(?:成|为|一下|得|运镜|镜头|提示词)|修改|调整|润色|重写|改写|替换", question)
+    edit = re.search(
+        r"只改|改(?:成|为|一下|得|运镜|镜头|提示词)|修改|调整|调[高低]|润色|重写|改写|替换",
+        question,
+    )
     write = re.search(
         r"写(?:一[版份个段]|(?:个|点)?(?:完整(?:的)?)?(?:视频)?提示词)|"
         r"写(?:[这那](?:一)?镜|[这那]个镜头|本镜|当前镜头)的?(?:完整(?:的)?)?(?:视频)?提示词|"
-        r"(?:请|帮我|给我|这次|这回|重新|从头)写|另起|起稿|出稿|"
+        r"(?:请|帮我|给我|这次|这回|重新|从头)写|另起|起(?:新|一)?稿|出稿|"
         r"(?:按|照|根据|沿用)[^。！？]{0,16}写(?:[，。！？]|$)|"
         r"(?:生成|给我|给出)(?:一[份版段个])?(?:完整(?:的)?)?(?:视频)?提示词",
         question,
     )
+    # A positive editor directive takes precedence over incidental references to an old draft.
+    if (write or edit) and re.search(
+        r"(?:^|[，。；、！？])\s*(?:请|接下来|现在)?(?:按(?:照)?|照(?:着)?|用|以)(?:右侧|右边|现稿|当前稿)|"
+        r"(?:^|[，。；、！？])\s*(?:右侧|右边|现稿)(?:这[份稿版条段]|现稿|提示词)?(?:只)?(?:改|调|换|加|删)",
+        question,
+    ):
+        return "editor"
     if re.search(r"刚才|你写的|上一稿|上一版|前一版|上一条回复|那一?版", question) and (
         write or edit or re.search(r"再[^。！？]{1,18}(?:一点|一些)|再(?:近|远|低|高|慢|快)", question)
     ):
@@ -277,7 +291,7 @@ def shot_video_material(
     ))
     if needs_draft:
         sections.append("## 视频提示词（输入框里的当前内容）\n" + (prompt if prompt.strip() else "（空）"))
-    previous = bool(re.search(r"上一镜|上个镜头|前一镜|前镜", question))
+    previous = bool(re.search(r"上一镜|上个镜头|前一镜|前镜|上镜(?=的|开头|末尾|结尾)", question))
     following = bool(re.search(r"下一镜|下个镜头|后一镜|后镜", question))
     connection = "衔接" in question and not (previous or following)
     needs_shot = intent == "storyboard" or (not intent and bool(

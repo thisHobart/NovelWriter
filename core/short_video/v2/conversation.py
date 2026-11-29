@@ -224,8 +224,11 @@ class ConversationService:
         """Write the requested draft in this conversation, reading selected images when needed."""
         messages = command["messages"]
         snapshot = command.get("video_inspection")
-        use_images = command["video_prompt_intent"] in {"storyboard", "description"} or re.search(
-            r"看(?:看|一下|过)?(?:实际|当前)?(?:参考图|图片|首帧|尾帧)|(?:看图|按图|对照图片|结合选图|结合参考图)",
+        use_images = re.search(
+            r"(?:看(?:看|一下|过)?|对照|按|照着|结合|参照|根据|参考|读|识别)"
+            r"[：:\s]*(?:实际|当前|选中的|已选的|这两张|这张)?"
+            r"(?:选图|图|参考图|图片|首帧|尾帧|<Picture\s+\d+>)|"
+            r"<Picture\s+\d+>[^。！？]{0,12}(?:颜色|画面|位置|内容|主体)",
             command["user_text"],
         )
         if not (use_images and snapshot and any(snapshot["images"].values())):

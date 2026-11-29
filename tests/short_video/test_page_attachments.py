@@ -24,6 +24,7 @@ from core.short_video.v2.page_material import (
     shot_video_material,
     source_material,
 )
+from core.short_video.v2.repository import ProjectRepository
 from core.short_video.v2.storyboard_chat import requirement_rows
 
 ARTICLE = "乡村😀老宅\n井口响了三声。\n父亲留下铜钥匙。"
@@ -196,7 +197,17 @@ def test_prompt_tabs_attach_the_objects_settings_and_every_views_prompts(scenari
         asset_prompt_material({"asset_id": "asset_gone", "variant_id": "base"}, entities, 0, unsaved=False)
 
 
-def test_shot_tab_attaches_only_the_material_the_turn_uses(scenario):  # noqa: F811
+@pytest.mark.parametrize(
+    "question",
+    [
+        "按本镜分镜写一版，接住上一镜",
+        "按本镜分镜写一版，承接上镜末尾的动作",
+    ],
+)
+def test_shot_tab_attaches_only_the_material_the_turn_uses(
+    scenario: ProjectRepository,  # noqa: F811
+    question: str,
+) -> None:
     board = scenario.current("storyboard")
     shots = board["content"]["shots"]
     entities = scenario.record(board["dependency_refs"]["asset_catalog"])["content"]["entities"]
@@ -212,7 +223,7 @@ def test_shot_tab_attaches_only_the_material_the_turn_uses(scenario):  # noqa: F
             {"label": "画幅", "value": "9:16", "role": "parameter"},
         ],
     }
-    value = shot_video_material(shots, 1, entities, video, question="按本镜分镜写一版，接住上一镜")
+    value = shot_video_material(shots, 1, entities, video, question=question)
     validate_attachment(value)
     assert value["page"] == "shot_video" and value["label"] == "第 2 镜视频提示词"
     material = value["material"]
@@ -263,6 +274,12 @@ def test_shot_tab_attaches_only_the_material_the_turn_uses(scenario):  # noqa: F
         ("给当前镜头写一个视频提示词", "storyboard"),
         ("这次写一个雨夜街头，镜头缓慢跟拍撑伞的人", "description"),
         ("刚才聊天那版再低一点", "history"),
+        ("刚才那版不用，按右边现稿只改成从左向右摇摄。", "editor"),
+        ("把刚才那版先放一边，右边这份只改成高机位。", "editor"),
+        ("先别改右侧稿，沿用刚才聊天那版再低一点。", "history"),
+        ("起新稿，低机位跟拍晨雾里推单车的人。图也要看：<Picture 1> 的主体在哪边？", "description"),
+        ("右边这段如果改成推进，会有什么效果？先聊聊。", ""),
+        ("右边这段改成推进，其他照旧。", "editor"),
     ],
 )
 def test_shot_writing_intent(question: str, intent: str) -> None:

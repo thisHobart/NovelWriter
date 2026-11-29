@@ -1,5 +1,6 @@
 """Project image indexing and verified frame changes from the chat UI."""
 
+import base64
 import json
 import threading
 import time
@@ -385,6 +386,8 @@ def test_shot_chat_delivers_edits_and_followups_as_normal_replies(
     original = "环绕人物。保留我手改的水面反光。"
     draft = "缓慢推进。保留我手改的水面反光。"
     lowered = "低机位缓慢推进。保留我手改的水面反光。"
+    raised = "高机位环绕人物。保留我手改的水面反光。"
+    replies = iter((draft, lowered, raised))
     media.prompt.setPlainText(original)
     requests = []
 
@@ -394,7 +397,7 @@ def test_shot_chat_delivers_edits_and_followups_as_normal_replies(
     ) -> JsonObject:
         assert tools is None
         requests.append(messages)
-        return {"role": "assistant", "content": draft if len(requests) == 1 else lowered}
+        return {"role": "assistant", "content": next(replies)}
 
     monkeypatch.setattr(ScriptLLM, "_completion", complete)
     chat.input.setPlainText("右侧这稿只改运镜，改成缓慢推进")
@@ -413,42 +416,125 @@ def test_shot_chat_delivers_edits_and_followups_as_normal_replies(
     assert original not in requests[1][-1]["content"]
     history = chat.service().store.get(chat.conversation_id)["messages"]
     assert history[-1]["content"] == lowered and "frame_card" not in history[-1]
+
+    chat.input.setPlainText("把刚才那版先放一边，右边这份只改成高机位。")
+    chat.send()
+    wait_until(lambda: not workbench.tasks.busy("text"))
+    assert {"role": "assistant", "content": lowered} in requests[2]
+    assert original in requests[2][-1]["content"]
+    assert "本镜的分镜" not in requests[2][-1]["content"]
+    history = chat.service().store.get(chat.conversation_id)["messages"]
+    assert history[-1]["content"] == raised
     assert media.prompt.toPlainText() == original
 
 
-def test_shot_chat_new_scene_sends_selected_image_and_keeps_normal_reply(
-    ui: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+@pytest.mark.parametrize(
+    ("question", "uses_storyboard", "reads_pixels"),
+    [
+        ("起新稿，缓慢跟拍雨夜打伞的人。图也要看：<Picture 1> 的主体在哪边？", False, True),
+        ("起新稿，缓慢跟拍雨夜打伞的人。", False, False),
+        ("按本镜分镜写一版视频提示词。", True, False),
+    ],
+)
+def test_shot_chat_draft_includes_selected_pixels_only_for_visual_instructions(
+    ui: SimpleNamespace,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    question: str,
+    uses_storyboard: bool,
+    reads_pixels: bool,
 ) -> None:
     workbench, chat = ui.workbench, ui.workbench.chat
-    MediaConfig(selected_workflow_id="minimax-reference").save(workbench.output_dir)
+    MediaConfig(selected_workflow_id="minimax-first-last").save(workbench.output_dir)
     workbench.navigate("video_prompts")
     workbench.specs.tabs.setCurrentIndex(3)
     media = workbench.specs.media
     search = ProjectImageSearch(workbench.output_dir)
-    source = put_image(Path(workbench.output_dir) / "雨巷.png", "blue")
-    image = search.media.import_image(source)
-    media.use_image(image["image_id"], "137")
+    frame_target = media.frame_target()
+    assert frame_target is not None
+    frame_slots = frame_target["slots"]
+    bindings = [
+        ("<Picture 1>", "雨巷", "blue", "137"),
+        ("首帧图片", "开场", "red", frame_slots["first_frame"]["node"]),
+        ("尾帧图片", "结束", "green", frame_slots["last_frame"]["node"]),
+    ]
+    selected = {}
+    for label, name, color, node in bindings:
+        source = put_image(Path(workbench.output_dir) / f"{name}.png", color)
+        selected[label] = source.read_bytes()
+        image = search.media.import_image(source)
+        media.use_image(image["image_id"], node)
     media.prompt.setPlainText("这里是手写的旧项目提示词。")
     sent = []
+    draft = "<Picture 1> 雨巷里镜头缓慢推进。"
 
     def complete(
         self: ScriptLLM, messages: list[JsonObject], *, tools: list[JsonObject] | None = None,
         trace_prompt: ModelRequest | None = None,
     ) -> JsonObject:
         assert tools is None
-        sent.extend(messages[-1]["content"])
-        return {"role": "assistant", "content": "<Picture 1> 雨巷里镜头缓慢推进。"}
+        sent.append(messages[-1]["content"])
+        return {"role": "assistant", "content": draft}
 
     monkeypatch.setattr(ScriptLLM, "_completion", complete)
-    chat.input.setPlainText("这次另起一稿，写雨夜街头缓慢跟拍撑伞的人")
+    chat.input.setPlainText(question)
     chat.send()
     wait_until(lambda: not workbench.tasks.busy("text"))
-    assert sent[2]["image_url"]["url"].startswith("data:image/png;base64,")
-    assert sent[1]["text"] == "下一张是<Picture 1>，以实际画面为准。"
-    assert "旧项目提示词" not in sent[0]["text"] and "本镜的分镜" not in sent[0]["text"]
+
+    (content,) = sent
+    if reads_pixels:
+        assert isinstance(content, list)
+        request_text = content[0]["text"]
+        assert len(content) == 1 + 2 * len(selected)
+        for offset, (label, source) in enumerate(selected.items()):
+            text, image = content[2 * offset + 1 : 2 * offset + 3]
+            assert text["text"] == f"下一张是{label}，以实际画面为准。"
+            header, encoded = image["image_url"]["url"].split(",", 1)
+            assert header == "data:image/png;base64"
+            assert base64.b64decode(encoded) == source
+    else:
+        assert isinstance(content, str)
+        request_text = content
+    assert question in request_text
+    assert "旧项目提示词" not in request_text
+    assert ("本镜的分镜" in request_text) == uses_storyboard
+    assert "<Picture 1>：雨巷" in request_text
     assert "data:image/" not in json.dumps(ui.repository.load()["runs"])
     reply = chat.service().store.get(chat.conversation_id)["messages"][-1]
-    assert reply["content"] == "<Picture 1> 雨巷里镜头缓慢推进。" and "frame_card" not in reply
+    assert reply["content"] == draft and "frame_card" not in reply
+
+
+def test_shot_chat_discussion_uses_editor_snapshot_without_enforcing_draft_output(
+    ui: SimpleNamespace,  # noqa: F811
+) -> None:
+    workbench, chat = ui.workbench, ui.workbench.chat
+    workbench.navigate("video_prompts")
+    workbench.specs.tabs.setCurrentIndex(3)
+    original = "镜头环绕人物，水面有红色反光。"
+    workbench.specs.media.prompt.setPlainText(original)
+    chat.input.setPlainText("右边这段如果改成推进，会有什么效果？先聊聊。")
+    preview, attached = chat.request_preview()
+    assert attached
+    assert original in preview.request[-1]["content"]
+    assert "仅输出完整、可直接复制的正文" not in preview.request[0]["content"]
+    assert {"list_project_images", "show_shot_images"} <= {
+        tool["function"]["name"] for tool in preview.tools
+    }
+
+
+def test_shot_chat_empty_editor_requests_the_missing_draft(
+    ui: SimpleNamespace,  # noqa: F811
+) -> None:
+    workbench, chat = ui.workbench, ui.workbench.chat
+    workbench.navigate("video_prompts")
+    workbench.specs.tabs.setCurrentIndex(3)
+    workbench.specs.media.prompt.setPlainText("")
+    chat.input.setPlainText("把右侧空着那份只改运镜成推进。")
+    preview, attached = chat.request_preview()
+    assert attached
+    system = preview.request[0]["content"]
+    assert "## 视频提示词（输入框里的当前内容）\n（空）" in preview.request[-1]["content"]
+    assert "本镜的分镜" not in preview.request[-1]["content"]
+    assert any("空" in line and ("询问" in line or "请用户" in line) for line in system.splitlines())
 
 
 @pytest.mark.parametrize("slots", [("first_frame",), ("first_frame", "last_frame")])
