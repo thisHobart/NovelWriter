@@ -182,12 +182,13 @@ def asset_prompt_material(
         for field in (*SPEC_FIELDS[kind + "_spec"], "style")
         if spec.get(field)
     ]
+    spec_views = spec.get("views", [])
     views = [
         f"### {view['label']}{'（当前显示）' if index == current_view else ''}\n"
         + field_line("正向提示词", view.get("positive_prompt"))
         + "\n"
         + field_line("负面提示词", view.get("negative_prompt"))
-        for index, view in enumerate(spec.get("views", []))
+        for index, view in enumerate(spec_views)
     ]
     heading = f"{KIND_LABELS[kind]} · {name}（{variant['label']}）"
     sections = [f"## {heading}的设定\n" + ("\n".join(settings) or "（还没有设定内容）")]
@@ -198,7 +199,13 @@ def asset_prompt_material(
     )
     label = asset_prompt_label(kind, name, variant["label"]) + (f" · {UNSAVED}" if unsaved else "")
     intro = f"提示词页「{KIND_LABELS[kind]}」标签当前对象的设定和各视图提示词（{_state(unsaved)}）"
-    return {**_material("asset_prompts", label, intro, sections, []), "asset_kind": kind}
+    notes = []
+    if 0 <= current_view < len(spec_views):
+        shown = spec_views[current_view]
+        for key, field in (("positive_prompt", "正向提示词"), ("negative_prompt", "负面提示词")):
+            if not (shown.get(key) or "").strip():
+                notes.append(f"当前显示视图的{field}为空，材料中的「无」是空字段占位。")
+    return {**_material("asset_prompts", label, intro, sections, notes), "asset_kind": kind}
 
 
 # -- 提示词：镜头 -----------------------------------------------------------------------------

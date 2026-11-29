@@ -3,6 +3,7 @@ the 改写 tab's draft, a 提示词 object's settings and view prompts, or on �
 setup. The input box names it on a chip that follows the page; a sent message keeps the label."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from test_shot_assets import scenario  # noqa: F401
@@ -195,6 +196,22 @@ def test_prompt_tabs_attach_the_objects_settings_and_every_views_prompts(scenari
     assert "## 各视图的提示词\n（还没有生成视图提示词）" in bare["material"]
     with pytest.raises(WorkspaceError, match="找不到这个对象"):
         asset_prompt_material({"asset_id": "asset_gone", "variant_id": "base"}, entities, 0, unsaved=False)
+
+
+def test_asset_attachment_distinguishes_an_empty_prompt_from_literal_text(
+    scenario: ProjectRepository,  # noqa: F811
+) -> None:
+    from copy import deepcopy
+
+    entities = scenario.current("asset_catalog")["content"]["entities"]
+    spec = deepcopy(scenario.current("character_spec:asset_twin:base")["content"])
+    spec["views"][1].update(positive_prompt="无", negative_prompt="")
+
+    attachment = asset_prompt_material(spec, entities, 1, unsaved=True)
+
+    assert "正向提示词：无\n负面提示词：无" in attachment["material"]
+    assert attachment["notes"] == ["当前显示视图的负面提示词为空，材料中的「无」是空字段占位。"]
+    assert attachment["notes"][0] in section(attachment["material"], "资料说明")
 
 
 @pytest.mark.parametrize(
@@ -537,6 +554,28 @@ def test_asset_discussion_previews_and_sends_only_the_selected_kind_rules(
     assert work.command["messages"] == preview.request
     work(lambda *_: None)
     assert calls == [preview.request]
+
+
+def test_detached_asset_discussion_sends_a_text_hint_without_asset_material(pages: SimpleNamespace) -> None:
+    workbench = pages.workbench
+    chat, specs = workbench.chat, workbench.specs
+    assert workbench.navigate("video_prompts")
+    specs.tabs.setCurrentIndex(0)
+    specs.editor.positive.setPlainText("这段实时稿没有附带")
+    chat.attach_shot.detach_button.click()
+    chat.input.setPlainText("能读到这一版吗？")
+
+    preview, attached = chat.request_preview()
+
+    assert not attached and not preview.tools
+    assert preview.request[-1] == {"role": "user", "content": "能读到这一版吗？"}
+    rules = preview.request[0]["content"]
+    assert "当前是提示词页的文字讨论" in rules
+    assert "重新附带提示词或粘贴对应的文字" in rules
+    assert "本页要求" not in rules and "这段实时稿没有附带" not in rules
+    chat.send()
+    assert pages.pending[0].command["messages"] == preview.request
+    assert "tools" not in pages.pending[0].command
 
 
 def test_long_labels_are_shortened_to_fit_and_spelled_out_on_hover(pages):

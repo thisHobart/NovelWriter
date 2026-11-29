@@ -331,6 +331,7 @@ class ChatPanel(QWidget):
             frame_target=self.frame_target(attachment),
             video_inspection=self.video_inspection(attachment),
             image_tools=attachment is not None,
+            asset_prompt_without_attachment=self.asset_prompt_without_attachment(attachment),
         )
         return context, attachment is not None
 
@@ -391,6 +392,12 @@ class ChatPanel(QWidget):
         if attachment and attachment["page"] == "shot_video" and self.workbench.showing_shot_tab():
             return self.workbench.specs.media.frame_target()
         return None
+
+    def asset_prompt_without_attachment(self, attachment: JsonObject | None) -> bool:
+        if attachment is not None:
+            return False
+        offer = chat_offer(self.shown_page())
+        return offer is not None and offer.key == "asset_prompts"
 
     def video_inspection(self, attachment: JsonObject | None) -> JsonObject | None:
         if attachment and attachment["page"] == "shot_video" and self.workbench.showing_shot_tab():
@@ -674,6 +681,7 @@ class ChatPanel(QWidget):
             frame_target=self.frame_target(attachment),
             video_inspection=self.video_inspection(attachment),
             image_tools=attachment is not None,
+            asset_prompt_without_attachment=self.asset_prompt_without_attachment(attachment),
         )
         self.workbench.submit(
             ChatWork(

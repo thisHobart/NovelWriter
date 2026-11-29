@@ -17,6 +17,8 @@ from .contracts import (
     TextTransport,
 )
 from .conversation_context import (
+    DEFAULT_SYSTEM_RULES,
+    UNATTACHED_ASSET_PROMPT_RULE,
     ConversationContext,
     build_conversation_context,
     repair_request,
@@ -91,6 +93,7 @@ class ConversationService:
         frame_target: JsonObject | None = None,
         video_inspection: JsonObject | None = None,
         image_tools: bool = False,
+        asset_prompt_without_attachment: bool = False,
     ) -> JsonObject:
         """attachment is what the current page attaches (see validate_attachment).
 
@@ -137,6 +140,7 @@ class ConversationService:
             frame_target,
             image_tools and not edit_check,
             video_inspection=video_inspection is not None and not edit_check,
+            asset_prompt_without_attachment=asset_prompt_without_attachment,
         )
         snapshot = {
             "history_message_ids": [m["id"] for m in context.messages[:-1]],
@@ -175,6 +179,7 @@ class ConversationService:
         frame_target: JsonObject | None = None,
         video_inspection: JsonObject | None = None,
         image_tools: bool = False,
+        asset_prompt_without_attachment: bool = False,
     ) -> ConversationContext:
         """The request sending user_text would make now; nothing is saved or sent.
 
@@ -192,6 +197,7 @@ class ConversationService:
             frame_target,
             image_tools,
             video_inspection=video_inspection is not None,
+            asset_prompt_without_attachment=asset_prompt_without_attachment,
         )
 
     def _context(
@@ -203,6 +209,7 @@ class ConversationService:
         image_tools: bool,
         *,
         video_inspection: bool = False,
+        asset_prompt_without_attachment: bool = False,
     ) -> ConversationContext:
         roles = [role for role in FRAME_ROLES if frame_target and role in frame_target["slots"]]
         writing_video_prompt = attachment and attachment.get("video_prompt_intent")
@@ -214,6 +221,11 @@ class ConversationService:
         context = build_conversation_context(
             select_completed_turns(messages) + [message],
             message["id"],
+            system_rules=(
+                f"{DEFAULT_SYSTEM_RULES}\n{UNATTACHED_ASSET_PROMPT_RULE}"
+                if attachment is None and asset_prompt_without_attachment
+                else DEFAULT_SYSTEM_RULES
+            ),
             max_context_chars=self.max_context_chars,
             attachment=attachment,
             tool_instructions=tool_rules(bool(roles), video_inspection) if tools else "",
