@@ -47,6 +47,8 @@ def compare(before: dict[str, dict], after: dict[str, dict]) -> dict:
 
     before_metrics: dict[str, Counter] = {}
     after_metrics: dict[str, Counter] = {}
+    shared_complete_before: Counter = Counter()
+    shared_complete_after: Counter = Counter()
     changes = []
     different_automated_judges = []
     groups: dict[str, list[str]] = {"recovered": [], "regressed": [], "still_failing": []}
@@ -67,6 +69,9 @@ def compare(before: dict[str, dict], after: dict[str, dict]) -> dict:
             before_metrics.setdefault(name, Counter()).update(states(verdict))
             after_metrics.setdefault(name, Counter()).update(states(new_metrics[name]))
         old_task, new_task = old_metrics["task_success"], new_metrics["task_success"]
+        if old["terminal_status"] == new["terminal_status"] == "complete":
+            shared_complete_before[old_task] += 1
+            shared_complete_after[new_task] += 1
         if (old_task, new_task) == ("fail", "pass"):
             groups["recovered"].append(case_id)
         elif (old_task, new_task) == ("pass", "fail"):
@@ -93,6 +98,10 @@ def compare(before: dict[str, dict], after: dict[str, dict]) -> dict:
         "compared_cases": len(after),
         **groups,
         "different_automated_judges": different_automated_judges,
+        "task_success_when_both_completed": {
+            "before": count_verdicts(shared_complete_before),
+            "after": count_verdicts(shared_complete_after),
+        },
         "metrics": {
             name: {
                 "before": count_verdicts(counts, adverse=name == "unsupported_claim_rate"),
