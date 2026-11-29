@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack
 import json
-from pathlib import Path
 import subprocess
 import sys
+from contextlib import ExitStack
+from pathlib import Path
 
 
 def read_lines(path: Path) -> list[dict]:
@@ -14,7 +14,12 @@ def read_lines(path: Path) -> list[dict]:
         return [json.loads(line) for line in source if line.strip()]
 
 
-def run(args: argparse.Namespace) -> int:
+def run(
+    args: argparse.Namespace,
+    *,
+    worker_module: str = "tools.shot_chat_eval.runner",
+    worker_arguments: tuple[str, ...] = (),
+) -> int:
     cases = {
         row["id"]: row for row in read_lines(args.dataset / "cases.jsonl")
         if row["split"] == args.split
@@ -28,10 +33,10 @@ def run(args: argparse.Namespace) -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     workers = min(args.workers, len(order))
     command = [
-        sys.executable, "-X", "utf8", "-m", "tools.shot_chat_eval.runner",
+        sys.executable, "-X", "utf8", "-m", worker_module,
         "--dataset", str(args.dataset), "--split", args.split,
         "--provider", args.provider, "--timeout", str(args.timeout),
-        "--shard-count", str(workers),
+        "--shard-count", str(workers), *worker_arguments,
     ]
     if args.direct:
         command.append("--direct")
