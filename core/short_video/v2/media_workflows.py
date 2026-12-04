@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +16,7 @@ from .storage import atomic_write_text
 
 WORKFLOW_DIRECTORY = Path(__file__).with_name("workflows")
 MAX_REFERENCE_IMAGES = 9
+ADDITIONAL_REFERENCE_PREFIX = "reference_input_"
 ASPECT_RATIO_CHOICES = (
     ("9:16 (Portrait Widescreen)", "9:16 竖屏"),
     ("16:9 (Widescreen)", "16:9 横屏"),
@@ -275,6 +277,10 @@ class VideoWorkflow:
         return sum(image.role == "reference" for image in self.image_inputs)
 
     @property
+    def supports_additional_references(self) -> bool:
+        return self.kind in {"reference", "reference_first_last"}
+
+    @property
     def driving_video_label(self) -> str:
         return "动作捕获视频" if self.kind == H3_MOTION_KIND else "原视频"
 
@@ -282,13 +288,17 @@ class VideoWorkflow:
         """只为本轮已选参考图接线，未选节点由依赖裁剪移出执行图。"""
         require(self.kind == "reference", "INVALID_INPUT", "当前工作流不支持动态参考图片")
         require(bool(node_ids), "INVALID_INPUT", "请至少选择一张参考图片")
-        require(len(node_ids) <= MAX_REFERENCE_IMAGES, "INVALID_INPUT", "最多使用 9 张参考图片")
         graph = deepcopy(self.graph)
+        self._wire_reference_inputs(graph, node_ids)
+        return parse_video_workflow(graph)
+
+    def _wire_reference_inputs(self, graph: JsonObject, node_ids: list[str]) -> None:
+        require(len(node_ids) <= MAX_REFERENCE_IMAGES, "INVALID_INPUT", "最多使用 9 张参考图片")
         inputs = graph[self.generator_node]["inputs"]
         for name in list(inputs):
             if name.startswith("ref_images.ref_image_"):
                 del inputs[name]
-        reference_nodes = {image.node_id for image in self.image_inputs}
+        reference_nodes = {image.node_id for image in self.image_inputs if image.role == "reference"}
         for index, node_id in enumerate(node_ids):
             require(
                 node_id not in graph or node_id in reference_nodes,
@@ -298,7 +308,6 @@ class VideoWorkflow:
             if node_id not in graph:
                 graph[node_id] = {"class_type": "LoadImage", "inputs": {"image": ""}}
             inputs[f"ref_images.ref_image_{index}"] = [node_id, 0]
-        return parse_video_workflow(graph)
 
     def prepare_image_inputs(self, node_ids: list[str]) -> VideoWorkflow:
         """Retain selected image slots and bypass unused frame conditions for this run."""
@@ -314,9 +323,15 @@ class VideoWorkflow:
         if self.kind != H3_MOTION_KIND:
             require(bool(node_ids), "INVALID_INPUT", "请至少选择一张参考图、首帧或尾帧图片")
         selected = set(node_ids)
+        known = {image.node_id for image in self.image_inputs}
+        additional = [node_id for node_id in node_ids if node_id not in known]
+        valid_additional = self.supports_additional_references and all(
+            node_id not in self.graph
+            and re.fullmatch(rf"{ADDITIONAL_REFERENCE_PREFIX}[1-9][0-9]*", node_id)
+            for node_id in additional
+        )
         require(
-            len(selected) == len(node_ids)
-            and selected <= {image.node_id for image in self.image_inputs},
+            len(selected) == len(node_ids) and (not additional or valid_additional),
             "INVALID_INPUT",
             "选择了当前工作流不存在的图片输入",
         )
@@ -334,16 +349,12 @@ class VideoWorkflow:
                 )
         graph = deepcopy(self.graph)
         inputs = graph[self.generator_node]["inputs"]
-        for name in list(inputs):
-            if name.startswith("ref_images.ref_image_"):
-                del inputs[name]
         references = [
-            image
+            image.node_id
             for image in self.image_inputs
             if image.role == "reference" and image.node_id in selected
         ]
-        for index, image in enumerate(references):
-            inputs[f"ref_images.ref_image_{index}"] = [image.node_id, 0]
+        self._wire_reference_inputs(graph, references + additional)
         for image in self.image_inputs:
             if image.role == "reference" or image.node_id in selected:
                 continue

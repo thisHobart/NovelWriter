@@ -752,7 +752,7 @@ def test_ui_switches_roles_and_json_update_changes_input_count(tmp_path):
         "图片 1 · 未选", "图片 2 · 未选", "图片 3 · 未选",
         "首帧图片 · 未选", "尾帧图片 · 未选",
     ]
-    assert panel.frames_head.isVisibleTo(panel) and not panel.add_image_button.isVisibleTo(panel)
+    assert panel.frames_head.isVisibleTo(panel) and panel.add_image_button.isVisibleTo(panel)
     from PySide6.QtGui import QImage
 
     path = tmp_path / "ui-image.png"
@@ -912,6 +912,8 @@ def test_independent_first_last_node_remains_supported():
     ("147", "148"), ("148",), ("147",), ("139",), ("139", "148"),
     ("139", "147"), ("139", "147", "148"), ("137", "139", "152", "148"),
     ("137", "152", "147"), ("137", "139", "152", "147", "148"),
+    ("reference_input_4",), ("139", "reference_input_5", "147", "148"),
+    ("137", "139", "152", "147", "148", *(f"reference_input_{n}" for n in range(4, 10))),
 ])
 def test_combined_workflow_prunes_unselected_images_and_rewires_guides(tmp_path, image, selected):
     from core.short_video.v2.video_prompt import snapshot_video_inputs, validate_video_inputs
@@ -923,11 +925,14 @@ def test_combined_workflow_prunes_unselected_images_and_rewires_guides(tmp_path,
     template = parse_video_workflow(config.selected()["graph"])
     selection = {entry.node_id: image["image_id"] if entry.node_id in selected else None
                  for entry in template.image_inputs}
+    additional = [node for node in selected if node.startswith("reference_input_")]
+    selection.update(dict.fromkeys(additional, image["image_id"]))
+    selection["reference_input_10"] = None
     command = MediaService(tmp_path).prepare_video(selection, "保持动作与画面连续。")
     graph = command["workflow"]
     assert {key for key, node in graph.items() if node["class_type"] == "LoadImage"} == set(selected)
     assert set(command["images"]) == set(selected)
-    reference_ids = [key for key in ("137", "139", "152") if key in selected]
+    reference_ids = [key for key in ("137", "139", "152") if key in selected] + additional
     reference_inputs = {key: value for key, value in graph["136"]["inputs"].items()
                         if key.startswith("ref_images.ref_image_")}
     assert reference_inputs == {f"ref_images.ref_image_{i}": [key, 0]
@@ -951,7 +956,12 @@ def test_combined_workflow_prunes_unselected_images_and_rewires_guides(tmp_path,
         lambda *_: None)
     assert result["status"] == "succeeded"
     assert len(server.uploads) == len(selected) and len(server.submissions) == 1
+    assert server.submissions[0]["prompt"]["136"]["inputs"] == graph["136"]["inputs"]
     assert (tmp_path / "short_video/media/settings.json").read_bytes() == before
+    if len(reference_ids) == 9:
+        selection["reference_input_10"] = image["image_id"]
+        with pytest.raises(WorkspaceError, match="最多使用 9 张"):
+            MediaService(tmp_path).prepare_video(selection, "视频正文")
     # With zero references, Picture numbers must not refer to a first/last frame.
     if not reference_ids:
         with pytest.raises(WorkspaceError, match="0 张参考图片"):
@@ -1243,22 +1253,35 @@ def test_ui_tail_only_can_submit_and_find_job_after_interruption(tmp_path):
 def test_ui_combined_reference_numbering_excludes_frames_and_detects_shifts(tmp_path):
     app, panel, submitted = reference_panel(tmp_path)
     panel.workflows.setCurrentIndex(panel.workflows.findData("minimax-first-last"))
+    panel.set_target({"shot_id": "shot-1", "shot_number": 1})
+    panel.refresh()
+    assert panel.add_image_button.text() == "＋ 添加参考图片\n还能加 6 张"
+    panel.add_image_button.click()
+    added_id = panel.additional_reference_slots[0]
+    assert panel.image_fields[added_id].summary() == "图片 4 · 未选"
     path = tmp_path / "reference.png"
     save_ui_image(path)
-    for node_id in ("139", "152", "148"):
+    for node_id in ("139", "148", added_id):
         panel.import_image(str(path), node_id)
     assert panel.image_fields["139"].summary().endswith("<Picture 1>")
-    assert panel.image_fields["152"].summary().endswith("<Picture 2>")
+    assert panel.image_fields[added_id].summary().endswith("<Picture 2>")
     assert panel.image_fields["148"].summary() == "尾帧图片"
     panel.prompt.setPlainText("Use <Picture 2> as a reference, end at the last frame.")
     panel.image_fields["139"].set_image(None)
-    assert panel.image_fields["152"].summary().endswith("<Picture 1>")
+    assert panel.image_fields[added_id].summary().endswith("<Picture 1>")
     with pytest.raises(WorkspaceError, match="图片编号已变化"):
         panel.generate()
     panel.prompt.setPlainText("Use <Picture 1> as a reference, end at the last frame.")
+    assert MediaService(tmp_path).check_video_inputs(panel.video_inspection())["ready"]
     panel.generate()
-    assert set(submitted[-1].command["images"]) == {"152", "148"}
+    assert set(submitted[-1].command["images"]) == {added_id, "148"}
+    panel.remember_draft()
     panel.close()
+    _, reopened, _ = reference_panel(tmp_path)
+    reopened.set_target({"shot_id": "shot-1", "shot_number": 1})
+    reopened.refresh()
+    assert reopened.image_fields[added_id].summary().endswith("<Picture 1>")
+    reopened.close()
     app.processEvents()
 
 
@@ -1272,11 +1295,17 @@ def test_ui_reference_slot_limit_workflow_isolation_and_project_reset(tmp_path):
     with pytest.raises(WorkspaceError, match="最多添加 9 个"):
         panel.add_reference_image()
     panel.workflows.setCurrentIndex(panel.workflows.findData("minimax-first-last"))
-    assert panel.add_image_button.isHidden()
+    assert not panel.add_image_button.isHidden()
     assert len(panel.image_fields) == 5
     assert not panel.generate_button.isEnabled()
+    for _ in range(6):
+        panel.add_image_button.click()
+    assert len(panel.reference_selection()) == 9
+    assert len(panel.image_fields) == 11
+    assert not panel.add_image_button.isEnabled()
     panel.workflows.setCurrentIndex(panel.workflows.findData("minimax-reference"))
     assert len(panel.image_fields) == 9
+    assert len(panel.reference_selection()) == len(panel.image_fields)
     panel.workbench.output_dir = str(tmp_path / "other-project")
     panel.refresh()
     assert len(panel.image_fields) == 3

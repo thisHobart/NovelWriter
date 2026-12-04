@@ -42,6 +42,7 @@ from core.short_video.v2.image_search import FRAME_ROLES, ProjectImageSearch
 from core.short_video.v2.media_repository import MediaRepository
 from core.short_video.v2.media_service import MediaService, MediaWork, picture_binding_error
 from core.short_video.v2.media_workflows import (
+    ADDITIONAL_REFERENCE_PREFIX,
     H3_MOTION_KIND,
     MAX_REFERENCE_IMAGES,
     ImageInput,
@@ -770,16 +771,18 @@ class MediaPreview(QWidget):
 
     def add_reference_image(self) -> None:
         self.require_editable_inputs()
+        require(self.template.supports_additional_references, "INVALID_INPUT", "当前工作流不支持添加参考图片")
+        reference_count = len(self.reference_selection())
         require(
-            len(self.image_fields) < MAX_REFERENCE_IMAGES,
+            reference_count < MAX_REFERENCE_IMAGES,
             "INVALID_INPUT",
             "最多添加 9 个参考图片位置，请使用已有空位",
         )
-        number = len(self.image_fields) + 1
-        node_id = f"reference_input_{number}"
+        number = reference_count + 1
+        node_id = f"{ADDITIONAL_REFERENCE_PREFIX}{number}"
         while node_id in self.template.graph or node_id in self.image_fields:
             number += 1
-            node_id = f"reference_input_{number}"
+            node_id = f"{ADDITIONAL_REFERENCE_PREFIX}{number}"
         self.additional_reference_slots.append(node_id)
         self.remember_draft()
         self.load_workflow()
@@ -1107,15 +1110,15 @@ class MediaPreview(QWidget):
         self.prompt_note.setText(prompt_note)
         self.additional_reference_slots = []
         image_inputs = list(self.template.image_inputs)
-        if self.template.kind == "reference":
-            available = MAX_REFERENCE_IMAGES - len(image_inputs)
+        if self.template.supports_additional_references:
+            available = MAX_REFERENCE_IMAGES - self.template.reference_count
             for node_id in draft.get("additional_reference_slots", []):
                 if len(self.additional_reference_slots) >= available:
                     break
                 if node_id not in self.template.graph:
                     self.additional_reference_slots.append(node_id)
             for node_id in self.additional_reference_slots:
-                image_inputs.append(ImageInput(node_id, f"图片节点 {len(image_inputs) + 1}"))
+                image_inputs.append(ImageInput(node_id, "参考图片"))
         listed = {image["image_id"] for image in MediaRepository(self.workbench.output_dir).images()}
         self.image_fields = {}
         references, frames, roles, scenes = [], [], [], []
@@ -1143,7 +1146,7 @@ class MediaPreview(QWidget):
             )
             cells.append(slot)
             self.image_fields[image_input.node_id] = slot
-        self.add_image_button.setVisible(self.template.kind == "reference")
+        self.add_image_button.setVisible(self.template.supports_additional_references)
         self.slot_grid.set_cells([*references, self.add_image_button])
         self.role_slots = roles
         self.role_grid.set_cells(roles)
@@ -1303,10 +1306,9 @@ class MediaPreview(QWidget):
         prompt_busy = self.workbench.tasks.prompt_busy(self.target)
         self.refresh_generate_button()
         self.swap_roles_button.setEnabled(any(slot.image_id for slot in self.role_slots))
-        self.add_image_button.set_room(MAX_REFERENCE_IMAGES - len(self.image_fields))
-        self.add_image_button.setEnabled(
-            len(self.image_fields) < MAX_REFERENCE_IMAGES and not prompt_busy
-        )
+        reference_room = MAX_REFERENCE_IMAGES - len(self.reference_selection())
+        self.add_image_button.set_room(reference_room)
+        self.add_image_button.setEnabled(reference_room > 0 and not prompt_busy)
         for control in (self.workflows, self.slots_section, self.parameter_area, self.prompt):
             control.setEnabled(not prompt_busy)
         self.config_button.setEnabled(not self.workbench.tasks.busy("video"))
