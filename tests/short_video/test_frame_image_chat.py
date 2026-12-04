@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from openai import AsyncOpenAI
+from PySide6.QtCore import QMimeData, QUrl
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QToolButton
 from test_video_page_refresh import offline, scenario, ui  # noqa: F401
@@ -21,12 +22,16 @@ from core.common.cancellation import CancelToken
 from core.gui.pages.short_video.frame_search_card import FrameSearchCard
 from core.gui.pages.short_video.request_preview import RequestPreviewDialog
 from core.short_video.v2 import image_search
+from core.short_video.v2.chat_images import ChatImages
 from core.short_video.v2.contracts import JsonObject, ModelRequest
+from core.short_video.v2.conversation import ConversationService
+from core.short_video.v2.conversation_store import ConversationStore
 from core.short_video.v2.image_search import ProjectImageSearch, save_search_settings
 from core.short_video.v2.llm import ScriptLLM
 from core.short_video.v2.media_service import MediaService
 from core.short_video.v2.media_workflows import H3_MOTION_WORKFLOW_ID, MediaConfig, load_shot_drafts
 from core.short_video.v2.models import WorkspaceError
+from core.short_video.v2.repository import ProjectRepository
 
 
 def put_image(path: Path, color: str, edge: int = 32) -> Path:
@@ -34,6 +39,19 @@ def put_image(path: Path, color: str, edge: int = 32) -> Path:
     image.fill(QColor(color))
     assert image.save(str(path))
     return path
+
+
+def image_payloads(content: list[JsonObject]) -> list[tuple[str, bytes]]:
+    """Read the label and raw bytes from each image part seen by the model."""
+    pictures = []
+    for index, part in enumerate(content):
+        if part["type"] == "image_url":
+            header, encoded = part["image_url"]["url"].split(",", 1)
+            assert header == "data:image/png;base64"
+            label = content[index - 1]
+            assert label["type"] == "text"
+            pictures.append((label["text"], base64.b64decode(encoded)))
+    return pictures
 
 
 def wait_until(condition: Callable[[], bool]) -> None:
@@ -301,6 +319,9 @@ def test_shot_inspection_sends_descriptions_and_displays_selected_images(
         "check_video_inputs",
     ]
     assert all(tool["function"]["description"] for tool in context.tools)
+    assert [[image["label"] for image in group["images"]] for group in context.image_groups] == [
+        ["首帧图片"]
+    ]
     release = threading.Event()
     returned = {}
 
@@ -312,7 +333,13 @@ def test_shot_inspection_sends_descriptions_and_displays_selected_images(
         trace_prompt: ModelRequest | None = None,
     ) -> JsonObject:
         assert tools == context.tools
-        assert messages[: len(context.request)] == context.request
+        assert messages[: len(context.request) - 1] == context.request[:-1]
+        user = messages[len(context.request) - 1]
+        assert user["role"] == "user"
+        assert user["content"][0] == {"type": "text", "text": context.request[-1]["content"]}
+        [(label, sent_bytes)] = image_payloads(user["content"])
+        assert "首帧图片" in label and path.name in label
+        assert sent_bytes == path.read_bytes()
         results = [item for item in messages if item["role"] == "tool"]
         if results:
             returned.update((item["tool_call_id"], json.loads(item["content"])) for item in results)
@@ -354,6 +381,7 @@ def test_shot_inspection_sends_descriptions_and_displays_selected_images(
     assert not returned["check_video_inputs"]["ready"]
     assert search.media.jobs() == []
     assert media.image_selection() == image_selection
+    assert "data:image/" not in json.dumps(ui.repository.load()["runs"])
     assert (
         "shot_images"
         in chat.service().store.get(chat.conversation_id)["messages"][-1]["frame_card"]
@@ -429,19 +457,18 @@ def test_shot_chat_delivers_edits_and_followups_as_normal_replies(
 
 
 @pytest.mark.parametrize(
-    ("question", "uses_storyboard", "reads_pixels"),
+    ("question", "uses_storyboard"),
     [
-        ("起新稿，缓慢跟拍雨夜打伞的人。图也要看：<Picture 1> 的主体在哪边？", False, True),
-        ("起新稿，缓慢跟拍雨夜打伞的人。", False, False),
-        ("按本镜分镜写一版视频提示词。", True, False),
+        ("起新稿，缓慢跟拍雨夜打伞的人。图也要看：<Picture 1> 的主体在哪边？", False),
+        ("起新稿，缓慢跟拍雨夜打伞的人。", False),
+        ("按本镜分镜写一版视频提示词。", True),
     ],
 )
-def test_shot_chat_draft_includes_selected_pixels_only_for_visual_instructions(
+def test_shot_chat_draft_includes_selected_pixels_without_requiring_a_keyword(
     ui: SimpleNamespace,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     question: str,
     uses_storyboard: bool,
-    reads_pixels: bool,
 ) -> None:
     workbench, chat = ui.workbench, ui.workbench.chat
     MediaConfig(selected_workflow_id="minimax-first-last").save(workbench.output_dir)
@@ -457,10 +484,10 @@ def test_shot_chat_draft_includes_selected_pixels_only_for_visual_instructions(
         ("首帧图片", "开场", "red", frame_slots["first_frame"]["node"]),
         ("尾帧图片", "结束", "green", frame_slots["last_frame"]["node"]),
     ]
-    selected = {}
+    selected = []
     for label, name, color, node in bindings:
         source = put_image(Path(workbench.output_dir) / f"{name}.png", color)
-        selected[label] = source.read_bytes()
+        selected.append((label, source.name, source.read_bytes()))
         image = search.media.import_image(source)
         media.use_image(image["image_id"], node)
     media.prompt.setPlainText("这里是手写的旧项目提示词。")
@@ -477,23 +504,23 @@ def test_shot_chat_draft_includes_selected_pixels_only_for_visual_instructions(
 
     monkeypatch.setattr(ScriptLLM, "_completion", complete)
     chat.input.setPlainText(question)
+    preview, attached = chat.request_preview()
+    assert attached
+    assert [image["label"] for group in preview.image_groups for image in group["images"]] == [
+        label for label, _, _ in selected
+    ]
     chat.send()
     wait_until(lambda: not workbench.tasks.busy("text"))
 
     (content,) = sent
-    if reads_pixels:
-        assert isinstance(content, list)
-        request_text = content[0]["text"]
-        assert len(content) == 1 + 2 * len(selected)
-        for offset, (label, source) in enumerate(selected.items()):
-            text, image = content[2 * offset + 1 : 2 * offset + 3]
-            assert text["text"] == f"下一张是{label}，以实际画面为准。"
-            header, encoded = image["image_url"]["url"].split(",", 1)
-            assert header == "data:image/png;base64"
-            assert base64.b64decode(encoded) == source
-    else:
-        assert isinstance(content, str)
-        request_text = content
+    assert isinstance(content, list)
+    request_text = content[0]["text"]
+    assert request_text == preview.request[-1]["content"]
+    for (label, name, source), (sent_label, sent_bytes) in zip(
+        selected, image_payloads(content), strict=True
+    ):
+        assert label in sent_label and name in sent_label
+        assert sent_bytes == source
     assert question in request_text
     assert "旧项目提示词" not in request_text
     assert ("本镜的分镜" in request_text) == uses_storyboard
@@ -501,6 +528,245 @@ def test_shot_chat_draft_includes_selected_pixels_only_for_visual_instructions(
     assert "data:image/" not in json.dumps(ui.repository.load()["runs"])
     reply = chat.service().store.get(chat.conversation_id)["messages"][-1]
     assert reply["content"] == draft and "frame_card" not in reply
+
+
+def test_chat_sends_right_and_upload_groups_then_reuses_only_the_chosen_group(
+    ui: SimpleNamespace,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    workbench, chat = ui.workbench, ui.workbench.chat
+    MediaConfig(selected_workflow_id="minimax-first-last").save(workbench.output_dir)
+    workbench.navigate("video_prompts")
+    workbench.specs.tabs.setCurrentIndex(3)
+    media = workbench.specs.media
+    project_images = ProjectImageSearch(workbench.output_dir).media
+    right = put_image(tmp_path / "蓝色右图.png", "blue")
+    asset = project_images.import_image(right)
+    assert chat.attach_shot_images.isHidden()
+    media.use_image(asset["image_id"], "137")
+    assert not chat.attach_shot_images.isHidden() and chat.attach_shot_images.isChecked()
+    selection = media.image_selection()
+
+    uploaded = []
+    for label, color in (("方案 A", "red"), ("方案 B", "green")):
+        folder = tmp_path / label
+        folder.mkdir()
+        file = put_image(folder / "构图.png", color)
+        uploaded.append(file.read_bytes())
+        chat.add_image_files([str(file)], group_label=label)
+        file.unlink()
+
+    sent = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert any(tool["function"]["name"] == "show_shot_images" for tool in payload["tools"])
+        sent.append(payload["messages"])
+        return httpx.Response(200, json={
+            "id": "mock-multimodal", "object": "chat.completion", "created": 0, "model": "offline",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": "我看到了本轮的图片。",
+            }}],
+        })
+
+    def client(**options: object) -> AsyncOpenAI:
+        return AsyncOpenAI(
+            **options, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        )
+
+    monkeypatch.setattr(api_providers, "AsyncOpenAI", client)
+    monkeypatch.setattr(
+        api_providers, "get_config",
+        lambda _: SimpleNamespace(api_key="test", base_url="https://example.test/v1", model="offline"),
+    )
+    preview, attached = chat.request_preview()
+    assert attached
+    assert [group["source"] for group in preview.image_groups] == ["shot", "upload", "upload"]
+    assert [group["label"] for group in preview.image_groups[1:]] == ["方案 A", "方案 B"]
+    dialog = RequestPreviewDialog(
+        chat, preview, 48000, attached=attached,
+        image_path=ChatImages(workbench.output_dir).path,
+    )
+    thumbs = dialog.findChildren(QLabel, "chatImageThumbnail")
+    assert len(thumbs) == 3 and all(not thumb.pixmap().isNull() for thumb in thumbs)
+
+    # The composer intentionally contains no text. The sent turn still belongs to this shot.
+    chat.send()
+    wait_until(lambda: not workbench.tasks.busy("text"))
+    first_content = sent[0][-1]["content"]
+    assert [payload for _, payload in image_payloads(first_content)] == [
+        right.read_bytes(), *uploaded,
+    ]
+    group_headers = [part["text"] for part in first_content if part["type"] == "text"]
+    assert any("方案 A" in header for header in group_headers)
+    assert any("方案 B" in header for header in group_headers)
+    assert not chat.image_draft.groups
+    reopened = ConversationStore(ui.repository).get(chat.conversation_id)
+    first_turn = reopened["messages"][0]
+    assert first_turn["content"] == ""
+    assert first_turn["image_groups"] == preview.image_groups
+    assert "data:image/" not in json.dumps(reopened)
+    assert "data:image/" not in json.dumps(ui.repository.load()["runs"])
+
+    # Draw the persisted user message again before selecting only the last group for the follow-up.
+    chat.drawn_from = None
+    chat.refresh()
+    history_bubbles = [
+        item for item in chat.messages.items if item.findChildren(QToolButton, "reuseChatImageGroup")
+    ]
+    (bubble,) = history_bubbles
+    group_buttons = bubble.findChildren(QToolButton, "reuseChatImageGroup")
+    assert len(group_buttons) == 3
+    group_buttons[-1].click()
+    chat.attach_shot_images.setChecked(False)
+    chat.input.setPlainText("方案 B 的光线怎么调？")
+    preview, attached = chat.request_preview()
+    assert attached
+    assert "蓝色右图" in preview.request[-1]["content"]
+    assert len(preview.image_groups) == 1
+    assert preview.image_groups[0]["source"] == "history"
+    chat.send()
+    wait_until(lambda: not workbench.tasks.busy("text"))
+
+    followup = sent[1]
+    assert all(isinstance(message["content"], str) for message in followup[:-1])
+    [(label, payload)] = image_payloads(followup[-1]["content"])
+    assert "构图.png" in label and payload == uploaded[1]
+    assert media.image_selection() == selection
+    assert [image["image_id"] for image in project_images.images()] == [asset["image_id"]]
+    assert project_images.jobs() == []
+
+    chat.attach_shot.detach_button.click()
+    question = "只讨论这一句。"
+    chat.input.setPlainText(question)
+    preview, attached = chat.request_preview()
+    assert not attached and not preview.image_groups
+    assert preview.request[-1]["content"] == question
+
+
+def test_clipboard_image_sends_when_page_attachment_is_closed(
+    ui: SimpleNamespace,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    workbench, chat = ui.workbench, ui.workbench.chat
+    workbench.navigate("video_prompts")
+    workbench.specs.tabs.setCurrentIndex(3)
+    chat.attach_shot.detach_button.click()
+    mime = QMimeData()
+    screenshot = QImage(32, 24, QImage.Format_RGB32)
+    screenshot.fill(QColor("magenta"))
+    mime.setImageData(screenshot)
+    chat.input.insertFromMimeData(mime)
+    assert not chat.input.toPlainText()
+
+    file = put_image(tmp_path / "拖入的图片.png", "yellow")
+    drag = QMimeData()
+    drag.setUrls([QUrl.fromLocalFile(str(file))])
+    assert chat.input.canInsertFromMimeData(drag)
+    chat.input.insertFromMimeData(drag)
+    assert len(chat.image_draft.groups[0]["images"]) == 2
+    remove = next(
+        button for button in chat.image_draft.findChildren(QToolButton)
+        if button.accessibleName() == f"移除 {file.name}"
+    )
+    remove.click()
+
+    sent = []
+
+    def complete(
+        self: ScriptLLM,
+        messages: list[JsonObject],
+        *,
+        tools: list[JsonObject] | None = None,
+        trace_prompt: ModelRequest | None = None,
+    ) -> JsonObject:
+        assert tools is None
+        sent.append(messages[-1]["content"])
+        return {"role": "assistant", "content": "收到。"}
+
+    monkeypatch.setattr(ScriptLLM, "_completion", complete)
+    preview, attached = chat.request_preview()
+    assert not attached and not preview.tools
+    assert len(preview.image_groups) == 1
+    assert len(preview.image_groups[0]["images"]) == 1
+    chat.send()
+    wait_until(lambda: not workbench.tasks.busy("text"))
+
+    (content,) = sent
+    [(_, payload)] = image_payloads(content)
+    actual = QImage.fromData(payload)
+    assert actual.size() == screenshot.size() and actual.pixelColor(0, 0) == QColor("magenta")
+
+
+def test_prepared_chat_uses_frozen_shot_selection(
+    ui: SimpleNamespace,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    workbench, chat = ui.workbench, ui.workbench.chat
+    MediaConfig(selected_workflow_id="minimax-first-last").save(workbench.output_dir)
+    workbench.navigate("video_prompts")
+    workbench.specs.tabs.setCurrentIndex(3)
+    media = workbench.specs.media
+    project_images = ProjectImageSearch(workbench.output_dir).media
+    old = put_image(tmp_path / "原图.png", "red")
+    new = put_image(tmp_path / "新图.png", "blue")
+    old_record = project_images.import_image(old)
+    new_record = project_images.import_image(new)
+    media.use_image(old_record["image_id"], "137")
+    captured = []
+
+    def transport(request: ModelRequest) -> str:
+        captured.append(request)
+        return "收到。"
+
+    service = ConversationService(ui.repository, transport=transport)
+    conversation = service.store.create()
+    question = "说说画面效果。"
+    attachment = chat.selected_attachment(question)
+    command = service.prepare(
+        conversation["id"], question, attachment=attachment,
+        video_inspection=media.video_inspection(),
+    )
+    media.use_image(new_record["image_id"], "137")
+    service.execute(command)
+
+    (request,) = captured
+    [(label, data)] = image_payloads(request[-1]["content"])
+    assert "<Picture 1>" in label and "原图.png" in label
+    assert data == old.read_bytes()
+    assert media.image_selection()["137"] == new_record["image_id"]
+    project_images.resolve(old_record["relative_path"]).unlink()
+    history = service.store.get(conversation["id"])["messages"]
+    original_attachment = history[0]["image_groups"][0]["images"][0]
+    assert ChatImages(workbench.output_dir).path(original_attachment).read_bytes() == data
+
+
+@pytest.mark.parametrize("change", ["removed", "replaced"])
+def test_unavailable_prepared_chat_image_is_not_silently_dropped(
+    tmp_path: Path, offline: None, change: str,  # noqa: F811
+) -> None:
+    service = ConversationService(
+        ProjectRepository(tmp_path / "project"),
+        transport=lambda _: pytest.fail("the partially missing request reached the model"),
+    )
+    images = ChatImages(service.repository.output_dir)
+    source = put_image(tmp_path / "参考.png", "red")
+    record = images.import_file(source, label="本轮上传图 1")
+    conversation = service.store.create()
+    command = service.prepare(
+        conversation["id"], "说说图片。",
+        image_groups=[{"label": "本轮上传", "source": "upload", "images": [record]}],
+    )
+    path = images.path(record)
+    if change == "removed":
+        path.unlink()
+    else:
+        path.write_bytes(put_image(tmp_path / "替换.png", "blue").read_bytes())
+
+    with pytest.raises(WorkspaceError, match="参考.png"):
+        service.execute(command)
 
 
 def test_shot_chat_discussion_uses_editor_snapshot_without_enforcing_draft_output(

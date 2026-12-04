@@ -16,7 +16,10 @@ from PySide6.QtWidgets import (
 )
 
 from core.gui import theme
+from core.gui.widgets.controls import VScrollArea
 from core.short_video.v2.conversation_context import ConversationContext
+
+from .chat_stream import ChatImageGroup, ImagePathResolver
 
 
 def context_hint(context: ConversationContext) -> str:
@@ -43,6 +46,9 @@ def context_summary(context: ConversationContext, limit: int, *, attached: bool)
         f"点发送后，AI 会收到下面这些内容，共 {context.character_count} 字（上限 {limit} 字）：",
         f"规则 {sizes[0]} 字 · {history} · {current} {sizes[-1]} 字。",
     ]
+    if context.image_groups:
+        count = sum(len(group["images"]) for group in context.image_groups)
+        lines.append(f"图片 {count} 张，分 {len(context.image_groups)} 组。")
     hint = context_hint(context)
     if hint:
         lines.append(hint + "；缩短的回复里写明了省略多少。")
@@ -73,7 +79,13 @@ def request_text(context: ConversationContext) -> str:
 
 class RequestPreviewDialog(QDialog):
     def __init__(
-        self, parent: QWidget, context: ConversationContext, limit: int, *, attached: bool
+        self,
+        parent: QWidget,
+        context: ConversationContext,
+        limit: int,
+        *,
+        attached: bool,
+        image_path: ImagePathResolver | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("发给 AI 的内容")
@@ -119,6 +131,18 @@ class RequestPreviewDialog(QDialog):
             )
             layout.addWidget(tools_button)
             layout.addWidget(tools)
+        if context.image_groups:
+            pictures = VScrollArea()
+            pictures.setObjectName("requestImageGroups")
+            gallery = QWidget()
+            groups = QVBoxLayout(gallery)
+            groups.setContentsMargins(0, 0, theme.SP[2], 0)
+            groups.setSpacing(theme.SP[2])
+            for group in context.image_groups:
+                groups.addWidget(ChatImageGroup(group, image_path=image_path))
+            pictures.setWidget(gallery)
+            pictures.setFixedHeight(min(gallery.sizeHint().height() + theme.SP[1], 240))
+            layout.addWidget(pictures)
         self.body = QPlainTextEdit(request_text(context))
         self.body.setReadOnly(True)
         layout.addWidget(self.body, 1)

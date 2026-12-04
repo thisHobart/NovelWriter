@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 
 from core.common.cancellation import CancelToken, GenerationCancelled
 
+from .chat_images import ChatImages
 from .contracts import (
     JsonObject,
     ModelRequest,
@@ -29,7 +29,6 @@ from .feedback import TaskContext, TaskTracker, failure_feedback
 from .frame_agent import FrameAgent, frame_tools, tool_rules
 from .image_search import FRAME_ROLES, ProjectImageSearch
 from .llm import ScriptLLM
-from .media_repository import MediaRepository
 from .models import (
     WorkspaceError,
     capture_model_snapshot,
@@ -44,7 +43,6 @@ from .page_material import validate_attached
 from .repository import ProjectRepository
 from .storyboard_chat import validate_storyboard_reference
 from .storyboard_edits import edit_base, reply_problems, validate_storyboard_edit
-from .video_prompt import video_prompt_messages
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +50,9 @@ logger = logging.getLogger(__name__)
 PREVIEW_QUESTION = "（输入框里的消息）"
 
 
-def current_message(user_text: str, attachment: JsonObject | None) -> JsonObject:
+def current_message(
+    user_text: str, attachment: JsonObject | None, image_groups: list[JsonObject] | None = None,
+) -> JsonObject:
     """The user message a send adds, carrying what it is about when a page is attached: the
     shot for the storyboard, the attachment's label for other pages."""
     message = {
@@ -66,6 +66,8 @@ def current_message(user_text: str, attachment: JsonObject | None) -> JsonObject
         message["storyboard_reference"] = validate_storyboard_reference(attachment["reference"])
     elif attachment is not None and attachment["page"] != "storyboard":
         message["attached"] = validate_attached(attachment)
+    if image_groups:
+        message["image_groups"] = image_groups
     return message
 
 
@@ -81,6 +83,7 @@ class ConversationService:
         self.repository, self.model, self.transport = repository, model, transport
         self.max_context_chars = max_context_chars
         self.store = ConversationStore(repository)
+        self.images = ChatImages(repository.output_dir)
 
     def prepare(
         self,
@@ -94,13 +97,16 @@ class ConversationService:
         video_inspection: JsonObject | None = None,
         image_tools: bool = False,
         asset_prompt_without_attachment: bool = False,
+        image_groups: list[JsonObject] | None = None,
+        attach_shot_images: bool = True,
     ) -> JsonObject:
         """attachment is what the current page attaches (see validate_attachment).
 
         storyboard_edit asks for revised shots: {"shots": draft shots being revised,
         "entities": the bound asset catalog}; the attachment must ask for the same shots.
         """
-        text(user_text, "消息")
+        groups = self.images.groups(image_groups, video_inspection if attach_shot_images else None)
+        text(user_text, "消息", empty=bool(groups))
         conversation = self.store.get(conversation_id)
         require(
             not any(m["status"] == "pending" for m in conversation["messages"]),
@@ -110,7 +116,7 @@ class ConversationService:
         state = self.repository.load()
         if attachment is not None:
             attachment = deepcopy(validate_attachment(attachment))
-        message = current_message(user_text, attachment)
+        message = current_message(user_text, attachment, groups)
         edit_check = None
         if storyboard_edit is not None:
             shots = deepcopy(storyboard_edit.get("shots"))
@@ -142,11 +148,12 @@ class ConversationService:
             video_inspection=video_inspection is not None and not edit_check,
             asset_prompt_without_attachment=asset_prompt_without_attachment,
         )
+        request = context.request
+        if context.tools or groups:
+            request = [context.request, context.tools, *([groups] if groups else [])]
         snapshot = {
             "history_message_ids": [m["id"] for m in context.messages[:-1]],
-            "context_hash": fingerprint([context.request, context.tools])
-            if context.tools
-            else fingerprint(context.request),
+            "context_hash": fingerprint(request),
         }
         for key in ("storyboard_reference", "storyboard_edit", "attached"):
             if key in message:
@@ -158,6 +165,7 @@ class ConversationService:
             **({"video_inspection": deepcopy(video_inspection)} if video_inspection else {}),
             **({"video_prompt_intent": video_prompt_intent} if video_prompt_intent else {}),
             **({"tools": context.tools} if context.tools else {}),
+            **({"image_groups": groups} if groups else {}),
             "stage": "chat",
             "model": self.model,
             "request_id": request_id or identity("request"),
@@ -180,6 +188,8 @@ class ConversationService:
         video_inspection: JsonObject | None = None,
         image_tools: bool = False,
         asset_prompt_without_attachment: bool = False,
+        image_groups: list[JsonObject] | None = None,
+        attach_shot_images: bool = True,
     ) -> ConversationContext:
         """The request sending user_text would make now; nothing is saved or sent.
 
@@ -189,7 +199,10 @@ class ConversationService:
         messages = self.store.get(conversation_id)["messages"] if conversation_id else []
         if attachment is not None:
             attachment = validate_attachment(attachment)
-        message = current_message(user_text if user_text.strip() else PREVIEW_QUESTION, attachment)
+        groups = self.images.groups(image_groups, video_inspection if attach_shot_images else None)
+        message = current_message(
+            user_text if user_text.strip() or groups else PREVIEW_QUESTION, attachment, groups,
+        )
         return self._context(
             messages,
             message,
@@ -232,33 +245,6 @@ class ConversationService:
         )
         return replace(context, tools=tools) if tools else context
 
-    def _generate_video_prompt(self, send: ScriptLLM, command: JsonObject) -> str:
-        """Write the requested draft in this conversation, reading selected images when needed."""
-        messages = command["messages"]
-        snapshot = command.get("video_inspection")
-        use_images = re.search(
-            r"(?:看(?:看|一下|过)?|对照|按|照着|结合|参照|根据|参考|读|识别)"
-            r"[：:\s]*(?:实际|当前|选中的|已选的|这两张|这张)?"
-            r"(?:选图|图|参考图|图片|首帧|尾帧|<Picture\s+\d+>)|"
-            r"<Picture\s+\d+>[^。！？]{0,12}(?:颜色|画面|位置|内容|主体)",
-            command["user_text"],
-        )
-        if not (use_images and snapshot and any(snapshot["images"].values())):
-            return send(messages)
-        media = MediaRepository(self.repository.output_dir)
-        bindings = []
-        for slot in snapshot["image_slots"]:
-            if image_id := snapshot["images"].get(slot["node"]):
-                bindings.append({
-                    "image_id": image_id,
-                    "sha256": media.image(image_id)["sha256"],
-                    "reference": slot["reference"] or slot["label"],
-                })
-        request = video_prompt_messages(
-            self.repository.output_dir, messages[-1]["content"], {"images": bindings}
-        )
-        return send([*messages[:-1], *request])
-
     def execute(
         self,
         command: JsonObject,
@@ -298,6 +284,8 @@ class ConversationService:
 
             try:
                 validate_model_snapshot(command["model_snapshot"])
+                image_groups = command.get("image_groups", [])
+                messages = self.images.request(command["messages"], image_groups, token)
                 phase("保存用户消息")
                 user_message = self.store.save_user_message(
                     command["conversation_id"],
@@ -308,6 +296,7 @@ class ConversationService:
                     storyboard_reference=command["context_snapshot"].get("storyboard_reference"),
                     storyboard_edit=command["context_snapshot"].get("storyboard_edit"),
                     attached=command["context_snapshot"].get("attached"),
+                    image_groups=image_groups,
                 )
 
                 def record_call(request: ModelRequest, response: str, error: str | None) -> None:
@@ -315,7 +304,7 @@ class ConversationService:
                         run["id"],
                         lambda r, _: r["calls"].append(
                             {
-                                "messages": command["messages"] if command.get("video_prompt_intent") else request,
+                                "messages": request,
                                 "response": response,
                                 "error": error,
                                 "created_at": timestamp(),
@@ -346,9 +335,7 @@ class ConversationService:
                 report("等待 LLM 回复", -1)
                 phase("等待回复")
                 card = None
-                if command.get("video_prompt_intent"):
-                    response = self._generate_video_prompt(send, command)
-                elif command.get("tools"):
+                if command.get("tools"):
 
                     def emit(event: JsonObject) -> None:
                         if on_tool_event:
@@ -368,9 +355,9 @@ class ConversationService:
                         emit,
                         video_inspection=command.get("video_inspection"),
                     )
-                    response, card = agent.run(send, command["messages"], command["tools"])
+                    response, card = agent.run(send, messages, command["tools"])
                 else:
-                    response = send(command["messages"])
+                    response = send(messages)
                 require(bool(response.strip()), "INVALID_OUTPUT", "模型未返回有效回复")
                 check = command.get("edit_check")
                 passed, problems = (
@@ -384,7 +371,7 @@ class ConversationService:
                     # One more turn of the same conversation: the reply, then what to fix.
                     repaired = send(
                         [
-                            *command["messages"],
+                            *messages,
                             {"role": "assistant", "content": response},
                             {"role": "user", "content": repair_request(problems)},
                         ]

@@ -47,9 +47,9 @@ def tool_rules(has_frame_target: bool, has_video_inspection: bool = False) -> st
         )
     if has_video_inspection:
         rules += (
-            "用户要求展示或查看本镜用图时，调用 show_shot_images。"
+            "用户要求在聊天里展示本镜用图时，调用 show_shot_images。"
             "如果只询问某槽位的选图状态、文件名或参考图编号，优先使用已附带的元数据。"
-            "查看用图的缩略图由聊天界面展示，判断画面细节需要实际像素。"
+            "判断本镜画面细节时直接查看本轮附带的对应槽位图片。展示工具返回的文件名和选图状态只用于识别图片。"
             "询问本镜能否生成、缺什么、是否已提交或后台是否正在生成时，先调用 check_video_inputs。"
             "根据 ready 和 issues 说明本地输入是否就绪。生成任务是否提交、正在运行或已完成，"
             "需要独立的任务状态证据。"

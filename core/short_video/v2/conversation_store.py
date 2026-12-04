@@ -10,6 +10,7 @@ from typing import Literal
 
 from core.common.locks import project_lock
 
+from .chat_images import validate_image_groups
 from .contracts import JsonObject, ModelSnapshot
 from .models import (
     ID_PATTERN,
@@ -127,6 +128,9 @@ class ConversationStore:
                 validate_storyboard_edit(message["storyboard_edit"])
             if "attached" in message:
                 validate_attached(message["attached"])
+            if "image_groups" in message:
+                require(message["role"] == "user", "INVALID_CONVERSATION", "图片只能附在用户消息上")
+                validate_image_groups(message["image_groups"])
             message_ids.add(message["id"])
         return conversation
 
@@ -173,9 +177,11 @@ class ConversationStore:
         storyboard_reference: JsonObject | None = None,
         storyboard_edit: JsonObject | None = None,
         attached: JsonObject | None = None,
+        image_groups: list[JsonObject] | None = None,
     ) -> JsonObject:
         """attached is what a page other than the storyboard attached: {"page", "label"}."""
-        text(user_text, "消息")
+        groups = validate_image_groups(image_groups if image_groups is not None else [])
+        text(user_text, "消息", empty=bool(groups))
         require(
             isinstance(turn_id, str) and ID_PATTERN.fullmatch(turn_id),
             "INVALID_INPUT",
@@ -216,6 +222,8 @@ class ConversationStore:
                 message["storyboard_edit"] = deepcopy(edit)
             if note is not None:
                 message["attached"] = deepcopy(note)
+            if groups:
+                message["image_groups"] = deepcopy(groups)
             conversation["messages"].append(message)
             return message
 

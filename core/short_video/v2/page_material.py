@@ -325,27 +325,23 @@ def shot_video_material(
             ))
     notes = []
     intro = f"提示词页「镜头」标签第 {number} 镜的视频生成设置"
-    if not (intent or needs_draft or re.search(r"选图|参考图|首帧|尾帧|时长|画幅|分辨率|<Picture", question)):
-        return _material("shot_video", shot_video_label(number), intro, sections, notes)
-    pictures_heading = (
-        "## 角色与场景参考（按位置绑定）\n"
-        if video.get("fixed_references")
-        else "## 参考图片（提示词里用 <Picture N> 指代，编号按已选顺序）\n"
-    )
-    sections.append(
-        pictures_heading
-        + (
-            "\n".join(f"{p['reference']}：{p['name']}" for p in pictures)
-            if pictures
-            else "没有选参考图片。"
+    needs_details = bool(intent or needs_draft or re.search(
+        r"选图|参考图|首帧|尾帧|时长|画幅|分辨率|<Picture", question,
+    ))
+    if pictures or needs_details:
+        pictures_heading = (
+            "## 角色与场景参考（按位置绑定）\n"
+            if video.get("fixed_references")
+            else "## 参考图片（提示词里用 <Picture N> 指代，编号按已选顺序）\n"
         )
-    )
-    if frames:
+        names = "\n".join(f"{p['reference']}：{p['name']}" for p in pictures)
+        sections.append(pictures_heading + (names or "没有选参考图片。"))
+    if frames and (needs_details or any(frame["name"] for frame in frames)):
         sections.append(
             "## 首尾帧（不占 Picture 编号）\n"
             + "\n".join(f"{f['label']}：{f['name'] or '未选'}" for f in frames)
         )
-    if settings:
+    if settings and needs_details:
         sections.append("## 视频参数\n" + "\n".join(_setting(s, shot if needs_shot else {}) for s in settings))
     shown = {int(n) for n in re.findall(r"<Picture\s+(\d+)>", prompt if needs_draft else "", re.IGNORECASE)}
     missing = sorted(n for n in shown if n > len(pictures))

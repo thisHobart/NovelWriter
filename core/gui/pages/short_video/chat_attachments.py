@@ -82,7 +82,7 @@ def chat_offer(page: object) -> ChatOffer | None:
     if isinstance(page, PromptPage) and page.tabs.currentIndex() == SHOT_TAB:
         shown = page.objects.currentData() is not None
         label = shot_video_label(page.objects.currentIndex() + 1) if shown else ""
-        parts = "附带当前镜头状态，按本轮要求取用视频提示词、分镜、选图和参数"
+        parts = "附带当前镜头状态和已选图片名称，可单独控制是否发送图片画面"
         return ChatOffer("shot_video", "本镜视频提示词", label, "先生成分镜", parts)
     if isinstance(page, PromptPage) and page.tabs.currentIndex() < len(ASSET_TABS):
         kind = ASSET_TABS[page.tabs.currentIndex()]

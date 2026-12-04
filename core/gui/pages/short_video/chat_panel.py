@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QResizeEvent, QShowEvent
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QIcon, QImage, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QMenu,
-    QPlainTextEdit,
     QPushButton,
     QToolButton,
     QVBoxLayout,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.gui import icons, theme
+from core.short_video.v2.chat_images import MAX_CHAT_IMAGES, ChatImages
 from core.short_video.v2.contracts import JsonObject
 from core.short_video.v2.conversation import ChatWork, ConversationService
 from core.short_video.v2.conversation_context import ConversationContext
@@ -30,6 +33,7 @@ from core.short_video.v2.storyboard_chat import read_storyboard_material
 from core.short_video.v2.storyboard_edits import display_text
 
 from .chat_attachments import ChatOffer, chat_attachment, chat_offer
+from .chat_image_draft import IMAGE_FILES, UPLOAD_GROUP, ChatImageDraft, ChatInput
 from .chat_stream import AiMessage, MessageStream, TypingLine, UserMessage
 from .frame_search_card import FrameSearchCard
 from .request_preview import RequestPreviewDialog, context_hint
@@ -243,10 +247,18 @@ class ChatPanel(QWidget):
         context_layout.addWidget(self.attach_shot)
         box_layout.addWidget(self.context_panel)
         self.context_panel.hide()
+        self.attach_shot_images = QCheckBox("附带本镜图片")
+        self.attach_shot_images.setObjectName("attachShotImages")
+        self.attach_shot_images.setChecked(True)
+        self.attach_shot_images.setToolTip("随本轮发送右侧已选参考图和首尾帧的画面")
+        self.attach_shot_images.hide()
+        box_layout.addWidget(self.attach_shot_images)
         # Pages you chose not to attach; the others stay attached.
         self.detached: set[str] = set()
         self.attach_shot.toggled.connect(self.attach_toggled)
-        self.input = QPlainTextEdit()
+        self.image_draft = ChatImageDraft(self.chat_image_path)
+        box_layout.addWidget(self.image_draft)
+        self.input = ChatInput()
         self.input.setObjectName("chatInput")
         self.input.setFrameShape(QFrame.NoFrame)
         self.input.setPlaceholderText("输入消息，与 AI 对话")
@@ -256,6 +268,15 @@ class ChatPanel(QWidget):
         box_layout.addWidget(self.input)
         box_foot = QHBoxLayout()
         box_foot.setSpacing(theme.SP[2])
+        self.add_image_button = QToolButton()
+        self.add_image_button.setText("添加图片")
+        self.add_image_button.setToolTip("选择文件，也可以在输入框粘贴或拖入图片")
+        self.add_image_button.setPopupMode(QToolButton.MenuButtonPopup)
+        image_menu = QMenu(self.add_image_button)
+        image_menu.addAction("添加对照组…", lambda: workbench.perform(self.choose_image_group))
+        self.add_image_button.setMenu(image_menu)
+        self.add_image_button.clicked.connect(lambda: workbench.perform(self.choose_image_files))
+        box_foot.addWidget(self.add_image_button)
         self.preview_context_button = create_action_button(
             "查看附带内容", self.preview_context, box_foot, workbench
         )
@@ -280,11 +301,64 @@ class ChatPanel(QWidget):
         # Only a panel on screen works the hint out; showEvent catches up.
         self.hint_timer.timeout.connect(lambda: self.isVisible() and self.update_context_hint())
         self.input.textChanged.connect(self.hint_timer.start)
+        self.attach_shot_images.toggled.connect(lambda _: self.hint_timer.start())
+        self.image_draft.changed.connect(self.refresh_attachment_controls)
+        self.input.image_files_added.connect(lambda paths: workbench.perform(lambda: self.add_image_files(paths)))
+        self.input.image_pasted.connect(lambda image: workbench.perform(lambda: self.add_pasted_image(image)))
         self.fit_input()
         self.conversations.currentIndexChanged.connect(lambda: workbench.perform(self.select))
         self.setMinimumWidth(280)
 
     # -- input -----------------------------------------------------------------------------
+
+    def chat_image_path(self, image: JsonObject) -> Path | None:
+        try:
+            path = ChatImages(self.workbench.output_dir).path(image)
+            return path if path.is_file() else None
+        except (OSError, ValueError, KeyError, WorkspaceError):
+            return None
+
+    def choose_image_files(self, group_label: str = UPLOAD_GROUP) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "添加聊天图片", "", IMAGE_FILES)
+        if paths:
+            self.add_image_files(paths, group_label)
+
+    def choose_image_group(self) -> None:
+        label, accepted = QInputDialog.getText(self, "添加对照组", "分组名称", text="方案 A")
+        if accepted:
+            label = label.strip()
+            require(bool(label), "INVALID_INPUT", "请输入分组名称")
+            self.choose_image_files(label)
+
+    def check_image_draft_limit(self, count: int) -> None:
+        pending_count = sum(len(group["images"]) for group in self.image_draft.groups)
+        require(pending_count + count <= MAX_CHAT_IMAGES, "INVALID_INPUT", f"每轮最多附带 {MAX_CHAT_IMAGES} 张图片")
+
+    def add_image_files(self, paths: Sequence[str], group_label: str = UPLOAD_GROUP) -> None:
+        if not paths:
+            return
+        self.check_image_draft_limit(len(paths))
+        store = ChatImages(self.workbench.output_dir)
+        self.image_draft.add_uploads([store.import_file(path) for path in paths], group_label)
+        self.input.setFocus()
+
+    def add_pasted_image(self, image: QImage) -> None:
+        self.check_image_draft_limit(1)
+        buffer = QBuffer()
+        require(
+            buffer.open(QIODevice.WriteOnly) and image.save(buffer, "PNG"),
+            "INVALID_INPUT", "剪贴板图片无法读取",
+        )
+        saved = ChatImages(self.workbench.output_dir).import_bytes(bytes(buffer.data()), name="粘贴图片.png")
+        self.image_draft.add_uploads([saved], UPLOAD_GROUP)
+
+    def reuse_image_group(self, group: JsonObject) -> None:
+        self.check_image_draft_limit(len(group["images"]))
+        self.image_draft.reuse(group)
+        self.input.setFocus()
+
+    def clear_image_draft(self) -> None:
+        self.image_draft.clear()
 
     def fit_input(self) -> None:
         """Grow with the text from two lines up to about five, then scroll."""
@@ -323,17 +397,21 @@ class ChatPanel(QWidget):
     def request_preview(self) -> tuple[ConversationContext, bool]:
         """The request a send would make now with what is typed so far, and if it attaches."""
         question = self.input.toPlainText()
+        options = self.request_options(question)
+        context = self.service().preview(self.conversation_id, question, **options)
+        return context, options["attachment"] is not None
+
+    def request_options(self, question: str) -> JsonObject:
         attachment = self.selected_attachment(question)
-        context = self.service().preview(
-            self.conversation_id,
-            question,
-            attachment=attachment,
-            frame_target=self.frame_target(attachment),
-            video_inspection=self.video_inspection(attachment),
-            image_tools=attachment is not None,
-            asset_prompt_without_attachment=self.asset_prompt_without_attachment(attachment),
-        )
-        return context, attachment is not None
+        return {
+            "attachment": attachment,
+            "frame_target": self.frame_target(attachment),
+            "video_inspection": self.video_inspection(attachment),
+            "image_tools": attachment is not None,
+            "asset_prompt_without_attachment": self.asset_prompt_without_attachment(attachment),
+            "image_groups": self.image_draft.groups,
+            "attach_shot_images": self.attach_shot_images.isChecked(),
+        }
 
     def update_context_hint(self) -> None:
         """「较早 3 轮的 AI 回复没有带上…」 under the input; a warning when nothing fits."""
@@ -356,20 +434,29 @@ class ChatPanel(QWidget):
 
     def refresh_reference(self) -> None:
         """The chip follows the page on screen: what it offers, and whether you detached it."""
-        self.hint_timer.start()
         if self.frame_cards or (self.edit_panel.page() is not None) != self.rendered_with_page:
             self.render_messages(self.current_messages)
         self.edit_panel.update_from(self.current_messages)
         offer = chat_offer(self.shown_page())
         self.context_panel.setVisible(offer is not None)
+        self.refresh_attachment_controls()
         if offer is None:
-            self.preview_context_button.hide()
             return
         self.attach_shot.blockSignals(True)
         self.attach_shot.setChecked(offer.key not in self.detached)
         self.attach_shot.blockSignals(False)
         self.attach_shot.show_offer(offer)
-        self.preview_context_button.setVisible(bool(offer.label) and offer.key not in self.detached)
+
+    def refresh_attachment_controls(self) -> None:
+        self.hint_timer.start()
+        offer = chat_offer(self.shown_page())
+        attached = bool(offer and offer.label and offer.key not in self.detached)
+        has_shot_images = (
+            attached and offer is not None and offer.key == "shot_video"
+            and any(self.workbench.specs.media.image_selection().values())
+        )
+        self.attach_shot_images.setVisible(has_shot_images)
+        self.preview_context_button.setVisible(attached or bool(self.image_draft.groups))
 
     def attach_toggled(self, checked: bool) -> None:
         offer = chat_offer(self.shown_page())
@@ -408,7 +495,7 @@ class ChatPanel(QWidget):
         """Everything the next send gives the AI: rules (folded), past turns, this message."""
         context, attached = self.request_preview()
         RequestPreviewDialog(
-            self, context, self.service().max_context_chars, attached=attached
+            self, context, self.service().max_context_chars, attached=attached, image_path=self.chat_image_path
         ).exec()
 
     # -- conversations ---------------------------------------------------------------------
@@ -510,6 +597,7 @@ class ChatPanel(QWidget):
             "role": "user",
             "content": command["user_text"],
             "status": "pending",
+            **({"image_groups": command["image_groups"]} if command.get("image_groups") else {}),
             **{
                 k: snapshot[k]
                 for k in ("storyboard_reference", "storyboard_edit", "attached")
@@ -610,7 +698,12 @@ class ChatPanel(QWidget):
                     tag = f"第 {reference['order']} 镜"
                     if reference["unsaved"]:
                         tag += " · 含未保存修改"
-                self.messages.add(UserMessage(message["content"], tag))
+                self.messages.add(UserMessage(
+                    message["content"], tag,
+                    image_groups=message.get("image_groups", ()),
+                    image_path=self.chat_image_path,
+                    reuse_image_group=self.reuse_message_image_group if message["status"] != "pending" else None,
+                ))
                 continue
             reply = AiMessage(display_text(message["content"]))
             if card := message.get("frame_card"):
@@ -657,6 +750,9 @@ class ChatPanel(QWidget):
         self.messages.sync_content_height()
         self.messages.scroll_to(None if at_end else position)
 
+    def reuse_message_image_group(self, group: JsonObject) -> None:
+        self.workbench.perform(lambda: self.reuse_image_group(group))
+
     # -- sending ---------------------------------------------------------------------------
 
     def stop(self) -> None:
@@ -670,19 +766,10 @@ class ChatPanel(QWidget):
     def send(self) -> None:
         require(not self.workbench.tasks.busy("text"), "PROJECT_BUSY", "已有任务运行，请等待或停止")
         question = self.input.toPlainText()
-        attachment = self.selected_attachment(question)
         if not self.conversation_id:
             self.create()
         self.live_frame_card = None
-        command = self.service().prepare(
-            self.conversation_id,
-            question,
-            attachment=attachment,
-            frame_target=self.frame_target(attachment),
-            video_inspection=self.video_inspection(attachment),
-            image_tools=attachment is not None,
-            asset_prompt_without_attachment=self.asset_prompt_without_attachment(attachment),
-        )
+        command = self.service().prepare(self.conversation_id, question, **self.request_options(question))
         self.workbench.submit(
             ChatWork(
                 self.workbench.repository,
@@ -693,6 +780,7 @@ class ChatPanel(QWidget):
             self.send_button,
         )
         self.input.clear()
+        self.clear_image_draft()
 
     def send_edit(self, items: list[JsonObject]) -> None:
         """Ask for revised shots; the selected shot stays the discussion's current shot."""

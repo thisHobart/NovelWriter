@@ -67,10 +67,26 @@ class RecordingError(RuntimeError):
 def recorded_prompt(prompt: ModelRequest) -> ModelRequest:
     if isinstance(prompt, str):
         return prompt
-    return [
-        {key: value for key, value in message.items() if key != "reasoning_content"}
-        for message in prompt
-    ]
+    recorded = []
+    for message in prompt:
+        entry = {key: value for key, value in message.items() if key != "reasoning_content"}
+        if isinstance(content := entry.get("content"), list):
+            entry["content"] = [
+                {**part, "image_url": {**part["image_url"], "url": "[IMAGE DATA REDACTED]"}}
+                if part.get("type") == "image_url" else part
+                for part in content
+            ]
+        recorded.append(entry)
+    return recorded
+
+
+def _has_images(messages: list[JsonObject]) -> bool:
+    return any(
+        part["type"] == "image_url"
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+    )
 
 
 def _valid_message(message: object) -> bool:
@@ -144,12 +160,7 @@ class ScriptLLM:
                 "INVALID_INPUT",
                 "模型请求的消息格式无效",
             )
-            has_images = any(
-                part["type"] == "image_url"
-                for message in prompt
-                if isinstance(message["content"], list)
-                for part in message["content"]
-            )
+            has_images = _has_images(prompt)
         return self._send(prompt, lambda: self._request(prompt), has_images=has_images)
 
     def with_tools(self, messages: list[JsonObject], tools: list[JsonObject]) -> JsonObject:
@@ -161,7 +172,7 @@ class ScriptLLM:
                 return {"role": "assistant", "content": value}
             return self._completion(messages, tools=tools)
 
-        return self._send(messages, request)
+        return self._send(messages, request, has_images=_has_images(messages))
 
     def _send(
         self, prompt: ModelRequest, request: Callable[[], Reply], *, has_images: bool = False

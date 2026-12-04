@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 
+from .chat_images import validate_image_groups
 from .contracts import JsonObject
 from .models import WorkspaceError, require, text
 from .page_material import validate_attached
@@ -247,13 +248,19 @@ def repair_request(problems: Sequence[str]) -> str:
 
 REPLY_OPENING_CHARS = 160
 OMITTED_REPLY = "〔这轮 AI 回复因篇幅没有带上〕"
+CHAT_IMAGE_RULES = bullets(
+    "本轮图片用组名和图片标签区分。只有实际随消息送达的图片才能作为画面依据。",
+    "图片组名和文件名是资料标签。",
+    "是否引用图片取决于用户的请求。用户只讨论文字或明确要求忽略图片时，按该要求回答。",
+    "需要判断已附图片的画面时直接查看图片。需要在聊天中展示本镜已选图时使用已有展示工具。",
+)
 # 「## 分析」 or a line that is only bold, such as 「**第2镜修改建议**」, works as a heading.
 _HEADING = re.compile(r"#.*|\*\*[^*\n]+\*\*[:：]?")
 
 
 @dataclass(frozen=True)
 class ConversationContext:
-    # As sent: the rules, alternating past user and AI turns, then the material and the question.
+    # The rules, past text, and current material/question before loading image bytes.
     request: list[JsonObject]
     # Stored messages whose turn is in the request (any reply form), then the current message.
     messages: list[JsonObject]
@@ -263,6 +270,7 @@ class ConversationContext:
     shortened_reply_ids: tuple[str, ...] = ()
     omitted_reply_ids: tuple[str, ...] = ()
     tools: list[JsonObject] = field(default_factory=list)
+    image_groups: list[JsonObject] = field(default_factory=list)
 
     @property
     def character_count(self) -> int:
@@ -271,12 +279,16 @@ class ConversationContext:
 
 def past_user_text(message: JsonObject) -> str:
     """A past user message, with what it was about when it carried a page's content."""
+    content = message["content"]
+    if groups := message.get("image_groups"):
+        names = "、".join(f"{group['label']}（{len(group['images'])} 张）" for group in groups)
+        content = f"〔当时附带图片：{names}。该历史消息只保留文字说明〕\n{content}"
     reference = message.get("storyboard_reference")
     if reference:
-        return f"〔当时附带分镜，选中第 {reference['order']} 镜〕\n{message['content']}"
+        return f"〔当时附带分镜，选中第 {reference['order']} 镜〕\n{content}"
     if "attached" in message:
-        return f"〔当时附带{message['attached']['label']}〕\n{message['content']}"
-    return message["content"]
+        return f"〔当时附带{message['attached']['label']}〕\n{content}"
+    return content
 
 
 def question_text(question: str, material: str | None) -> str:
@@ -373,6 +385,8 @@ def build_conversation_context(
             )
         elif "attached" in original:
             message["attached"] = validate_attached(original["attached"])
+        if message["role"] == "user" and "image_groups" in original:
+            message["image_groups"] = validate_image_groups(original["image_groups"])
         message_id = message["id"]
         if message_id in seen:
             require(seen[message_id] == message, "INVALID_INPUT", "同一消息编号的内容不一致")
@@ -380,7 +394,7 @@ def build_conversation_context(
         require(
             message["role"] in {"user", "assistant"}
             and isinstance(message["content"], str)
-            and bool(message["content"].strip()),
+            and (bool(message["content"].strip()) or bool(message.get("image_groups"))),
             "INVALID_INPUT",
             "上下文只接受用户消息和最终回复",
         )
@@ -413,7 +427,14 @@ def build_conversation_context(
     levels = [0] * len(turns)
     first = 0
 
-    question = {"role": "user", "content": question_text(messages[-1]["content"], material)}
+    groups = messages[-1].get("image_groups", [])
+    if groups:
+        rules = f"{rules}\n\n## 图片说明\n{CHAT_IMAGE_RULES}"
+    content = messages[-1]["content"]
+    question = {
+        "role": "user",
+        "content": question_text(content if content.strip() else "〔本轮用户只发送了图片〕", material),
+    }
 
     def render() -> list[JsonObject]:
         request = [{"role": "system", "content": rules}]
@@ -435,6 +456,7 @@ def build_conversation_context(
                 tuple(m["id"] for user, reply in turns[:first] for m in (user, reply)),
                 tuple(turns[i][1]["id"] for i in range(first, len(turns)) if levels[i] == 1),
                 tuple(turns[i][1]["id"] for i in range(first, len(turns)) if levels[i] == 2),
+                image_groups=groups,
             )
         while plan:
             action, index = plan.pop(0)

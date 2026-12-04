@@ -2,23 +2,42 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import TypeAlias
+
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import (
     QFont,
+    QImageReader,
+    QPixmap,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
     QTextFormat,
 )
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from core.gui import theme
 from core.gui.widgets.controls import VScrollArea
+from core.short_video.v2.contracts import JsonObject
+from core.short_video.v2.models import WorkspaceError
 
 BUBBLE_PAD = (12, 8)
 # What a message carried, such as 「人物提示词 · 阿澈（常态）」, shortened beyond this width.
 TAG_WIDTH = 220
+THUMBNAIL_SIZE = QSize(96, 64)
+IMAGE_SOURCES = {"shot": "镜头用图", "upload": "手动上传", "history": "历史附件"}
+ImagePathResolver: TypeAlias = Callable[[JsonObject], str | Path | None]
 
 
 def wrap_height(widget: QWidget) -> QWidget:
@@ -73,6 +92,24 @@ def meta_label(text: str) -> QLabel:
     return label
 
 
+def chat_thumbnail(image: JsonObject, image_path: ImagePathResolver | None, size: QSize) -> QPixmap:
+    try:
+        path = image_path(image) if image_path is not None else None
+    except (OSError, ValueError, WorkspaceError):
+        return QPixmap()
+    if path is None:
+        return QPixmap()
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    original_size = reader.size()
+    if original_size.isValid():
+        reader.setScaledSize(original_size.scaled(size, Qt.KeepAspectRatio))
+    data = reader.read()
+    if data.isNull():
+        return QPixmap()
+    return QPixmap.fromImage(data).scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+
 class Bubble(QLabel):
     """Your message: as wide as its longest line, wrapping at most at 88% of the stream."""
 
@@ -100,8 +137,100 @@ class Bubble(QLabel):
         return QSize(width, self.heightForWidth(width))
 
 
+class ChatImageGroup(QWidget):
+    """A group in the order sent, shared by previews and past messages."""
+
+    def __init__(
+        self,
+        group: JsonObject,
+        *,
+        image_path: ImagePathResolver | None = None,
+        reuse_image_group: Callable[[JsonObject], None] | None = None,
+    ) -> None:
+        super().__init__()
+        self.setObjectName("chatImageGroup")
+        self.setStyleSheet(
+            f"QWidget#chatImageGroup {{ border:1px solid {theme.LINE}; border-radius:{theme.RADIUS_CARD}px; }}"
+        )
+        layout = QVBoxLayout(self)
+        margin = theme.SP[2]
+        layout.setContentsMargins(margin, margin, margin, margin)
+        layout.setSpacing(theme.SP[1])
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        source = IMAGE_SOURCES[group["source"]]
+        heading = QLabel(group["label"])
+        heading.setTextFormat(Qt.PlainText)
+        heading.setWordWrap(True)
+        heading.setToolTip(source)
+        heading.setAccessibleDescription(source)
+        header.addWidget(heading, 1)
+        header.addWidget(meta_label(source))
+        layout.addLayout(header)
+
+        gallery = QWidget()
+        row = QHBoxLayout(gallery)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(theme.SP[2])
+        available = True
+        for image in group["images"]:
+            item = QWidget()
+            item.setFixedWidth(THUMBNAIL_SIZE.width())
+            column = QVBoxLayout(item)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(theme.SP[1])
+            description = f"{image['label']} · {image['name']}"
+            thumb = QLabel()
+            thumb.setObjectName("chatImageThumbnail")
+            thumb.setFixedSize(THUMBNAIL_SIZE)
+            thumb.setAlignment(Qt.AlignCenter)
+            thumb.setStyleSheet(f"background:{theme.RAIL}; border-radius:{theme.RADIUS}px")
+            thumb.setToolTip(description)
+            thumb.setAccessibleName(description)
+            pixmap = chat_thumbnail(image, image_path, THUMBNAIL_SIZE)
+            if pixmap.isNull():
+                thumb.setText("图片不可用")
+                available = False
+            else:
+                thumb.setPixmap(pixmap)
+            column.addWidget(thumb)
+            for value in (image["label"], image["name"]):
+                label = meta_label(value)
+                label.setTextFormat(Qt.PlainText)
+                label.setText(label.fontMetrics().elidedText(value, Qt.ElideRight, THUMBNAIL_SIZE.width()))
+                label.setToolTip(description)
+                column.addWidget(label)
+            row.addWidget(item)
+        gallery.adjustSize()
+        scroll = QScrollArea()
+        scroll.setObjectName("chatImageGallery")
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        scroll.setFixedHeight(gallery.sizeHint().height() + scroll.horizontalScrollBar().sizeHint().height())
+        scroll.setWidget(gallery)
+        layout.addWidget(scroll)
+
+        if reuse_image_group is not None:
+            reuse = QToolButton()
+            reuse.setObjectName("reuseChatImageGroup")
+            reuse.setText("再次使用")
+            reuse.setAutoRaise(True)
+            reuse.setEnabled(available)
+            reuse.setToolTip("将这组图片添加到当前消息" if available else "这组图片有文件不可用")
+            reuse.clicked.connect(lambda: reuse_image_group(group))
+            header.addWidget(reuse)
+
 class UserMessage(QWidget):
-    def __init__(self, text: str, tag: str = "") -> None:
+    def __init__(
+        self,
+        text: str,
+        tag: str = "",
+        *,
+        image_groups: Sequence[JsonObject] = (),
+        image_path: ImagePathResolver | None = None,
+        reuse_image_group: Callable[[JsonObject], None] | None = None,
+    ) -> None:
         super().__init__()
         self.plain = "你" + (f" · {tag}" if tag else "") + "\n" + text
         layout = QVBoxLayout(self)
@@ -123,9 +252,18 @@ class UserMessage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(0)
         row.addStretch(12)
-        self.bubble = Bubble(text)
-        row.addWidget(self.bubble, 88)
-        layout.addLayout(row)
+        if text or not image_groups:
+            self.bubble = Bubble(text)
+            row.addWidget(self.bubble, 88)
+            layout.addLayout(row)
+        for group in image_groups:
+            image_row = QHBoxLayout()
+            image_row.setSpacing(0)
+            image_row.addStretch(12)
+            image_row.addWidget(
+                ChatImageGroup(group, image_path=image_path, reuse_image_group=reuse_image_group), 88
+            )
+            layout.addLayout(image_row)
         wrap_height(self)
 
 

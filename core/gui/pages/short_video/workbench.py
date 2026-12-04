@@ -194,6 +194,7 @@ class Workbench(QWidget):
         self.right.currentChanged.connect(self.chat.refresh_reference)
         self.specs = PromptPage(self)
         self.specs.media.image_imported.connect(self.image_search_sync.images_saved)
+        self.specs.media.inputs_changed.connect(self.chat.refresh_attachment_controls)
         self.add_page("video_prompts", self.specs)
         # The chat's attachment chip follows what the page on screen shows; a page that has
         # just been loaded is caught by refresh_shown.
@@ -833,6 +834,7 @@ class Workbench(QWidget):
         self.settings.setValue("last_project", self.output_dir)
         self.chat.conversation_id = None
         self.chat.input.clear()
+        self.chat.clear_image_draft()
         self.restore_layout()
         self.refresh()
         self.navigate(self.last_page())

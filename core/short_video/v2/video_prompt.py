@@ -15,6 +15,12 @@ MAX_PROMPT_IMAGE_BYTES = 20 * 1024 * 1024
 _IMAGE_MIME_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}
 
 
+def image_part(data: bytes) -> JsonObject:
+    mime = _IMAGE_MIME_TYPES[image_suffix(data)]
+    encoded = base64.b64encode(data).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
+
+
 def video_prompt_messages(output_dir: str, prompt: str, binding: JsonObject) -> list[JsonObject]:
     """Read the frozen pictures only when sending a request, in their exact slot order."""
     media = MediaRepository(output_dir)
@@ -35,12 +41,10 @@ def video_prompt_messages(output_dir: str, prompt: str, binding: JsonObject) -> 
             "参考图片文件已变化，请重新导入",
         )
         remaining -= len(data)
-        mime = _IMAGE_MIME_TYPES[image_suffix(data)]
-        encoded = base64.b64encode(data).decode("ascii")
         parts.extend(
             (
                 {"type": "text", "text": f"下一张是{picture['reference']}，以实际画面为准。"},
-                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
+                image_part(data),
             )
         )
     return [{"role": "user", "content": parts}]
