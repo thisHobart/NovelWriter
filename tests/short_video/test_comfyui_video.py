@@ -603,12 +603,41 @@ def test_catalog_add_replace_and_reopen_preserves_workflow_identity(tmp_path):
     loaded.put_workflow("四图参考", json.dumps(reference_graph(4)), workflow_id)
     loaded.save(tmp_path)
     updated = MediaConfig.load(tmp_path)
-    assert len(updated.workflows) == 4
+    assert len(updated.workflows) == len(default_workflows()) + 1
     assert len(parse_video_workflow(updated.selected()["graph"]).image_inputs) == 4
     assert updated.selected()["workflow_id"] == workflow_id
     assert (
         len(parse_video_workflow(updated.selected("minimax-first-last")["graph"]).image_inputs) == 5
     )
+
+
+def test_five_workflows_ship_and_older_projects_get_the_missing_ones(tmp_path):
+    shipped = default_workflows()
+    assert [workflow["name"] for workflow in shipped] == [
+        "H3 参考图生视频", "H3 首尾帧生视频", "H3 首尾帧 + 动作驱动",
+        "SCAIL-2 单角色替换", "SCAIL-2 双角色动作迁移",
+    ]
+    assert [parse_video_workflow(workflow["graph"]).kind for workflow in shipped[3:]] == [
+        "scail2_replacement", "scail2_dual_scene",
+    ]
+
+    def reopen(project, workflows):
+        path = tmp_path / project / "short_video/media/settings.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({
+            "base_url": "http://127.0.0.1:8188",
+            "workflows": workflows,
+            "selected_workflow_id": workflows[0]["workflow_id"],
+        }), encoding="utf-8")
+        return [workflow["workflow_id"] for workflow in MediaConfig.load(tmp_path / project).workflows]
+
+    # Saved while only the H3 workflows shipped: the two SCAIL-2 ones are added at the end.
+    assert reopen("h3_only", shipped[:3]) == [workflow["workflow_id"] for workflow in shipped]
+    # SCAIL-2 workflows added by hand under the same names stay once, not listed twice.
+    by_hand = [*shipped[:2], {**shipped[3], "workflow_id": "added-1"}, {**shipped[4], "workflow_id": "added-2"}]
+    assert reopen("by_hand", by_hand) == [
+        "minimax-reference", "minimax-first-last", "added-1", "added-2", shipped[2]["workflow_id"],
+    ]
 
 
 @pytest.mark.parametrize("workflow_id,count", [("four-images", 4), ("minimax-first-last", 5)])
@@ -794,7 +823,7 @@ def test_ui_switches_roles_and_json_update_changes_input_count(tmp_path):
         app.processEvents()
     app.processEvents()
     assert MediaConfig.load(tmp_path).selected()["name"] == "粘贴工作流"
-    assert len(MediaConfig.load(tmp_path).workflows) == 5
+    assert len(MediaConfig.load(tmp_path).workflows) == len(default_workflows()) + 2
     panel.refresh()
     assert len(panel.image_fields) == 4
     panel.close()
@@ -1436,18 +1465,25 @@ def test_saved_video_card_opens_the_file_and_states_follow_the_job(tmp_path, mon
 def test_shots_start_vertical_at_one_megapixel_and_keep_what_was_set(tmp_path):
     """A project saved earlier still holds 21:9 and 0.4 in its workflows; its shots start at
     9:16 and 1.0 anyway, and a shot whose values were set keeps them."""
-    for workflow in default_workflows():
+
+    # The three H3 workflows; SCAIL-2 sizes its video by the output's long side.
+    def h3(workflows):
+        return [workflow for workflow in workflows if workflow["workflow_id"].startswith("minimax-")]
+
+    assert len(h3(default_workflows())) == 3
+    for workflow in h3(default_workflows()):
         resolution = workflow["graph"]["115"]["inputs"]
         assert resolution["aspect_ratio"] == SHOT_ASPECT_RATIO == "9:16 (Portrait Widescreen)"
         assert resolution["megapixels"] == SHOT_MEGAPIXELS == 1.0
     config = MediaConfig()
-    for workflow in config.workflows:
+    for workflow in h3(config.workflows):
         workflow["graph"]["115"]["inputs"].update(aspect_ratio="21:9 (Ultrawide)", megapixels=0.4)
     config.save(tmp_path)
-    for workflow in MediaConfig.load(tmp_path).workflows:
+    for workflow in h3(MediaConfig.load(tmp_path).workflows):
         template = parse_video_workflow(workflow["graph"])
         names = {image.node_id: "picture.png" for image in template.image_inputs}
-        graph = template.bind(names, "保持连贯。", "job", {})
+        motion = "motion.mp4" if template.driving_video_node else None
+        graph = template.bind(names, "保持连贯。", "job", {}, driving_video=motion)
         assert graph["115"]["inputs"]["aspect_ratio"] == SHOT_ASPECT_RATIO
         assert graph["115"]["inputs"]["megapixels"] == SHOT_MEGAPIXELS
     save_shot_drafts(

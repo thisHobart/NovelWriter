@@ -45,7 +45,7 @@ H3_MOTION_WORKFLOW_ID = "minimax-first-last-motion"
 H3_MOTION_KIND = "reference_first_last_motion"
 
 
-def h3_motion_workflow() -> JsonObject:
+def h3_motion_graph() -> JsonObject:
     graph = read_api_workflow(WORKFLOW_DIRECTORY / "minimax_h3_first_last.json")
     graph["138"]["inputs"]["value"] = (
         "保持首尾帧中的人物和场景，按照 <Video 1> 的动作顺序、节奏和人物相对移动完成本镜头。"
@@ -74,23 +74,27 @@ def h3_motion_workflow() -> JsonObject:
     generator = graph["136"]["inputs"]
     generator["ref_videos.ref_video_0"] = ["motion_frames", 0]
     generator["length"] = ["motion_duration", 1]
-    return {"workflow_id": H3_MOTION_WORKFLOW_ID, "name": "H3 首尾帧 + 动作驱动", "graph": graph}
+    return graph
+
+
+# Shipped with the program, in dropdown order: id, name and file (None: the H3 motion graph
+# built from the first-last file).
+SHIPPED_WORKFLOWS = (
+    ("minimax-reference", "H3 参考图生视频", "minimax_h3_reference.json"),
+    ("minimax-first-last", "H3 首尾帧生视频", "minimax_h3_first_last.json"),
+    (H3_MOTION_WORKFLOW_ID, "H3 首尾帧 + 动作驱动", None),
+    ("scail2-replacement", "SCAIL-2 单角色替换", "scail2_replacement.json"),
+    ("scail2-dual-scene", "SCAIL-2 双角色动作迁移", "scail2_dual_scene.json"),
+)
+
+
+def shipped_workflow(workflow_id: str, name: str, filename: str | None) -> JsonObject:
+    graph = h3_motion_graph() if filename is None else read_api_workflow(WORKFLOW_DIRECTORY / filename)
+    return {"workflow_id": workflow_id, "name": name, "graph": graph}
 
 
 def default_workflows() -> list[JsonObject]:
-    workflows = []
-    for workflow_id, name, filename in (
-        ("minimax-reference", "H3 参考图生视频", "minimax_h3_reference.json"),
-        ("minimax-first-last", "H3 首尾帧生视频", "minimax_h3_first_last.json"),
-    ):
-        workflows.append(
-            {
-                "workflow_id": workflow_id,
-                "name": name,
-                "graph": read_api_workflow(WORKFLOW_DIRECTORY / filename),
-            }
-        )
-    return [*workflows, h3_motion_workflow()]
+    return [shipped_workflow(*entry) for entry in SHIPPED_WORKFLOWS]
 
 
 @dataclass
@@ -114,8 +118,16 @@ class MediaConfig:
             "INVALID_INPUT",
             "视频工作流配置不是当前格式",
         )
-        if not any(workflow["workflow_id"] == H3_MOTION_WORKFLOW_ID for workflow in values["workflows"]):
-            values["workflows"].append(h3_motion_workflow())
+        # A project saved before a shipped workflow was added gets it at the end, unless it
+        # already holds one by that id or name (the same workflow added by hand).
+        held = {
+            key for workflow in values["workflows"] for key in (workflow["workflow_id"], workflow["name"])
+        }
+        values["workflows"] += [
+            shipped_workflow(*entry)
+            for entry in SHIPPED_WORKFLOWS
+            if entry[0] not in held and entry[1] not in held
+        ]
         return cls(**values)
 
     def selected(self, workflow_id: str | None = None) -> JsonObject:

@@ -14,6 +14,8 @@ datas += [(str(Path(SPECPATH) / "core/short_video/v2/workflows/minimax_h3_first_
            "core/short_video/v2/workflows")]
 datas += [(str(Path(SPECPATH) / "core/short_video/v2/workflows/scail2_dual_scene.json"),
            "core/short_video/v2/workflows")]
+datas += [(str(Path(SPECPATH) / "core/short_video/v2/workflows/scail2_replacement.json"),
+           "core/short_video/v2/workflows")]
 hiddenimports += collect_submodules("mcp")
 datas += copy_metadata("mcp") + copy_metadata("mcp-types")
 
