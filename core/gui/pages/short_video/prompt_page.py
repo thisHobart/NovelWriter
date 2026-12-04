@@ -140,8 +140,7 @@ class PromptPage(QWidget):
         self.media.set_header(self.shot_header)
         self.image_fold = Fold("镜头画面提示词", "正向 · 负面")
         self.image_fold.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        self.image_fold.toggled.connect(self.fold_toggled)
-        self.fold_closed_by_hand = False
+        self.image_fold.toggled.connect(lambda _: self.media.relayout())
         self.fold_bar = QHBoxLayout()
         self.fold_bar.setSpacing(6)
         self.fold_bar.addStretch()
@@ -178,10 +177,6 @@ class PromptPage(QWidget):
         """A shot chip stands for an entry of the hidden shot list; a refused switch snaps back."""
         self.objects.setCurrentIndex(index)
         self.shot_header.chips.set_current(self.objects.currentIndex())
-
-    def fold_toggled(self, expanded: bool) -> None:
-        self.fold_closed_by_hand = not expanded
-        self.media.relayout()
 
     def place_prompt_controls(self, shot: bool) -> None:
         """The image prompt editor and its buttons live in the fold on 「镜头」, else in the page."""
@@ -376,8 +371,8 @@ class PromptPage(QWidget):
         self.objects.setVisible(show_shot_controls)
         self.object_label.setVisible(show_shot_controls)
         self.save_button.setVisible(show_text_editor)
-        self.generate_button.setVisible(show_shot_controls)
-        self.image_fold.setVisible(kind == "shot" and board is not None)
+        self.generate_button.setVisible(show_text_editor)
+        self.image_fold.setVisible(kind == "shot" and self.record is not None)
         if kind == "shot":
             shot_id = self.objects.currentData()
             self.media.set_target(
@@ -396,40 +391,19 @@ class PromptPage(QWidget):
             # The video area shows only on 镜头; other tabs leave it until it is shown again.
             self.media.refresh()
         self.save_button.setEnabled(self.record is not None)
-        self.generate_button.setText(
-            "生成镜头提示词" if kind == "shot" and not self.record else "重新生成"
+        plain_status = (
+            record_message(self.workbench.repository, self.record, state)
+            if self.record
+            else "从分镜页生成资产提示词。"
         )
-        if kind == "shot" and board and not self.record:
-            required = {
-                f"{asset_kind}_spec:{ref['asset_id']}:{ref['variant_id']}"
-                for shot in board["content"]["shots"]
-                for asset_kind, refs in (
-                    ("scene", [shot["scene_ref"]]),
-                    ("character", shot["characters"]),
-                    ("prop", shot["props"]),
-                )
-                for ref in refs
-            }
-            missing = len(required - state["current"].keys())
-            detail = f"缺少 {missing} 项资产设定；" if missing else ""
-            self.status.setText(detail + "点击“生成镜头提示词”补齐资产并编排完整提示词。")
-        else:
-            self.status.setText(
-                record_message(self.workbench.repository, self.record, state)
-                if self.record
-                else "从分镜页生成资产提示词。"
-            )
-        plain_status = self.status.text()
+        self.status.setText(plain_status)
         for combo in (self.objects, self.variants, self.views):
             combo.blockSignals(False)
 
         from core.short_video.v2.runtime import get_recovery, recovery_message
 
-        shot_task = (
-            get_recovery(self.workbench.repository, "shot_prompts") if kind == "shot" else None
-        )
-        self.resume_stage = "shot_prompts" if shot_task and shot_task["valid"] else "prompt_task"
-        task = get_recovery(self.workbench.repository, self.resume_stage)
+        self.resume_stage = "shot_prompts" if kind == "shot" else "prompt_task"
+        task = get_recovery(self.workbench.repository, self.resume_stage) if show_text_editor else None
         self.resume_button.setVisible(bool(task and task["valid"] and task["status"] != "running"))
         if task and task["valid"] and task["status"] != "running":
             self.status.setText(recovery_message(task))
@@ -464,9 +438,6 @@ class PromptPage(QWidget):
             self.shot_header.set_notice("" if text == plain and self.record else text)
         self.refresh_shot_marks()
         self.image_fold.note.setText("正向 · 负面")
-        if not self.record and not self.fold_closed_by_hand:
-            # Without shot prompts, 「生成镜头提示词」 is the next step and sits in the fold.
-            self.image_fold.set_expanded(True)
         self.media.relayout()
 
     def save(self) -> bool:
@@ -492,17 +463,16 @@ class PromptPage(QWidget):
         return True
 
     def generate(self) -> None:
-        if self.record and self.record["kind"] == "prompt_bundle":
-            self.regenerate_shot_prompts()
+        if self.on_shot_tab():
+            if self.record is not None:
+                self.regenerate_shot_prompts()
             return
         if self.dirty:
             self.save()
         self.workbench.start_creation(
             "prompts",
             self.generate_button,
-            asset_key=self.record["key"]
-            if self.record and self.record["kind"] != "prompt_bundle"
-            else None,
+            asset_key=self.record["key"] if self.record else None,
         )
 
     def regenerate_shot_prompts(self) -> None:

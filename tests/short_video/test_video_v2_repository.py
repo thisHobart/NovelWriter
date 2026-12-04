@@ -786,7 +786,7 @@ def prompt_page(prompt_project):
     app.processEvents()
 
 
-def test_missing_shot_bundle_keeps_shot_selection_and_can_start_generation(prompt_project, prompt_page):
+def test_missing_shot_bundle_keeps_shot_selection_without_generation(prompt_project, prompt_page):
     repository = prompt_project
     page, started = prompt_page
     content = deepcopy(repository.current("storyboard")["content"])
@@ -799,12 +799,13 @@ def test_missing_shot_bundle_keeps_shot_selection_and_can_start_generation(promp
     before = repository.path.read_bytes()
     page.tabs.setCurrentIndex(3)
     assert page.objects.count() == 2
-    assert page.editor.isHidden() and not page.image_fold.isHidden()
-    assert not page.save_button.isEnabled() and "缺少 1 项" in page.status.text()
+    assert page.editor.isHidden() and page.image_fold.isHidden()
+    assert page.generate_button.isHidden() and page.resume_button.isHidden()
+    assert "从分镜页生成资产提示词" in page.shot_header.notice.text()
     page.objects.setCurrentIndex(1)
     assert page.media.target["shot_id"] == "shot_2"
-    page.generate_button.click()
-    assert started == [("prompts", {"asset_key": None})]
+    page.generate()
+    assert started == []
     assert not page.dirty and repository.path.read_bytes() == before
 
 
@@ -823,6 +824,7 @@ def test_shot_page_shows_compiled_prompt_after_assets_complete(prompt_project, p
     assert page.record["id"] == bundle["id"]
     assert page.editor.positive.toPlainText() == bundle["content"]["shots"][0]["resolved_prompt"]
     assert not page.editor.isHidden() and page.save_button.isEnabled()
+    assert not page.image_fold.isHidden() and not page.generate_button.isHidden()
     assert page.generate_button.text() == "重新生成"
     page.editor.positive.setPlainText("完整镜头画面的新编辑")
     assert page.save()
