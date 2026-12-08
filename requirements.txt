@@ -23,6 +23,10 @@ jsonschema>=4.25.1
 # 故事账本提交时的跨进程互斥锁（core/generation/story_ledger.py）
 filelock>=3.17.0
 
+# 本地中文段落向量与上下文检索。
+fastembed>=0.9.1,<1
+numpy>=1.26
+
 # GUI（core/gui/，见 docs/UI_MIGRATION.md）使用 PySide6。
 PySide6>=6.6
 

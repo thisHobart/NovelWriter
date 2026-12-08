@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from core.common.cancellation import CancelToken
 from core.generation import revision_chat as revisions
+from core.generation.revision_index import update_index
 from core.generation.story_ledger import source_hash
 from core.gui import theme
 from core.gui.task_runner import TaskRunner
@@ -154,6 +155,10 @@ class RevisionPanel(QWidget):
         self.store = None
         self.session = None
         self.runner = TaskRunner()
+        self._index_runner = TaskRunner()
+        self._index_pending = False
+        self._index_timer = QTimer(self, singleShot=True, interval=350)
+        self._index_timer.timeout.connect(self._refresh_index)
         self._writing = False
         self._durable = False
         self._cancellable = False
@@ -192,6 +197,9 @@ class RevisionPanel(QWidget):
         self.notice = _plain("", muted=True)
         self.notice.hide()
         layout.addWidget(self.notice)
+        self.index_notice = _plain("", muted=True)
+        self.index_notice.hide()
+        layout.addWidget(self.index_notice)
 
         row = QHBoxLayout()
         self.quote_button = secondary_button("引用选段")
@@ -230,6 +238,8 @@ class RevisionPanel(QWidget):
             return True
         if not self.flush():
             return False
+        self._index_runner.cancel_current()
+        self.index_notice.hide()
         self.store = revisions.ConversationStore(root)
         self.session = None
         self._selected.clear()
@@ -242,7 +252,44 @@ class RevisionPanel(QWidget):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._notice(f"无法读取会话记录：{exc}")
         self._render(reload_input=True)
+        self.queue_index()
         return True
+
+    def queue_index(self):
+        if self.store:
+            self._index_timer.start()
+
+    def _refresh_index(self):
+        if self._index_runner.busy:
+            self._index_pending = True
+            return
+        root = self.store.root
+        if not (root / "story").is_dir():
+            self.index_notice.hide()
+            return
+        token = CancelToken()
+        self.index_notice.setText("正在后台更新上下文索引…")
+        self.index_notice.show()
+
+        def finish(status):
+            if self.store.root == root:
+                self.index_notice.setText(status)
+                self.index_notice.setVisible(status != "语义索引已就绪")
+
+        def reschedule():
+            if self._index_pending:
+                self._index_pending = False
+                self.queue_index()
+
+        self._index_runner.run(lambda: update_index(root, token), cancel_token=token,
+                               on_success=finish,
+                               on_error=lambda _: finish("上下文索引更新失败，刷新作品可重试。"),
+                               on_done=reschedule)
+
+    def close_index(self):
+        self._index_timer.stop()
+        self._index_pending = False
+        self._index_runner.cancel_current()
 
     def flush(self):
         self._save_timer.stop()

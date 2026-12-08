@@ -402,7 +402,7 @@ class ChapterWritingPage(StagePage):
             on_success=lambda _: (self.refresh(), self.artifacts_changed.emit()),
         )
 
-    def handle_generation_progress(self, text: str) -> None:
+    def handle_generation_progress(self, text: str) -> bool:
         """Refresh durable chapter progress at worker-reported safe boundaries."""
         started = re.fullmatch(
             r"正在撰写第\s*(\d+)\s*章（已完成\s*(\d+)/(\d+)）",
@@ -419,9 +419,10 @@ class ChapterWritingPage(StagePage):
             self._generation_active = True
             self._running_chapter = None
         else:
-            return
+            return False
         # 该方法只由 TaskRunner 的 queued progress 信号在 Qt 主线程调用。
         self.refresh()
+        return completed is not None
 
     def finish_generation_progress(self) -> None:
         """Clear a running row after success, failure, or cancellation."""

@@ -231,6 +231,7 @@ class NovelWorkspace(QWidget):
         if not self.lore_page.resolve_draft() or not self.revision_panel.flush():
             return False
         self.revision_panel.runner.cancel_current()
+        self.revision_panel.close_index()
         return True
 
     def cancel_selected(self, _channel: str | None) -> None:
@@ -484,7 +485,8 @@ class NovelWorkspace(QWidget):
     def _on_task_progress(self, text: str, fraction: float) -> None:
         """Update the status bar and refresh chapters at durable checkpoints."""
         self.status.set_progress(text, fraction)
-        self.chapter_page.handle_generation_progress(text)
+        if self.chapter_page.handle_generation_progress(text):
+            self.revision_panel.queue_index()
 
     # ================================================== 路由
     def _current_key(self) -> str:
@@ -568,6 +570,7 @@ class NovelWorkspace(QWidget):
 
     def _refresh_all(self) -> None:
         output_dir = self.output_dir()
+        self.revision_panel.queue_index()
         if not self.runner.busy:
             try:
                 LoreRepository(output_dir).recover_pending()

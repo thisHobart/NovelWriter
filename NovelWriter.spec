@@ -17,7 +17,7 @@ datas += [(str(Path(SPECPATH) / "core/short_video/v2/workflows/scail2_dual_scene
 datas += [(str(Path(SPECPATH) / "core/short_video/v2/workflows/scail2_replacement.json"),
            "core/short_video/v2/workflows")]
 hiddenimports += collect_submodules("mcp")
-datas += copy_metadata("mcp") + copy_metadata("mcp-types")
+datas += copy_metadata("mcp") + copy_metadata("mcp-types") + copy_metadata("fastembed")
 
 a = Analysis(
     [str(Path(SPECPATH) / "main.py")],

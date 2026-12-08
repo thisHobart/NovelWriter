@@ -29,13 +29,17 @@ def app():
 
 @pytest.fixture
 def window(app, tmp_path, monkeypatch):
+    from core.gui.pages.novel import revision_panel
+
     ini = str(tmp_path / "workbench.ini")
     QSettings(ini, QSettings.IniFormat).setValue("last_project", str(tmp_path / "video"))
     monkeypatch.setattr(workbench_module, "QSettings", lambda *_: QSettings(ini, QSettings.IniFormat))
     # Offscreen, a question box would wait forever; tests that expect one replace this.
     monkeypatch.setattr(QMessageBox, "question", lambda *_: pytest.fail("unexpected question box"))
+    monkeypatch.setattr(revision_panel, "update_index", lambda *_: "语义索引已就绪")
     window = MainWindow()
     novel(window).parameters_page.load(str(tmp_path / "novel"))
+    novel(window).revision_panel.set_project(novel(window).output_dir())
     yield window
     for feature in (novel(window), video(window)):
         if feature is not None:

@@ -98,10 +98,17 @@ def test_stale_target_aborts_whole_group_and_stale_undo_does_not_write(tmp_path)
 
 
 def test_reply_creates_related_draft_only_for_unique_existing_text(tmp_path, monkeypatch):
+    from core.generation.revision_index import SearchResult
+
     write(tmp_path, ACT, "主角出海。")
     write(tmp_path, SCENE, "他在门口等。")
     write(tmp_path, CHAPTER, "他出海。后来他出海。")
     quote = chat.make_quote(tmp_path, ACT, None, 2, 4)
+    passages = []
+    for relative, stage in ((SCENE, "scenes"), (CHAPTER, "chapters")):
+        text = (tmp_path / relative).read_text(encoding="utf-8")
+        passages.append({"file": relative, "stage": stage, "excerpt": text, "version": source_hash(text)})
+    monkeypatch.setattr(chat, "search_index", lambda *_: SearchResult(passages, "", ""))
     monkeypatch.setattr(chat.ai_helper, "send_conversation", lambda *_: json.dumps({
         "reply": "改写登船动作", "replacement": "登船", "related": [
             {"file": SCENE, "original": "在门口等", "replacement": "走向码头", "reason": "同步地点"},

@@ -28,6 +28,7 @@ from core.generation.planning_contract import (
     scene_boundary_defects,
     validate_planning_contract,
 )
+from core.generation.revision_index import search_index
 from core.generation.story_ledger import StoryLedgerManager, source_hash
 from core.localization import structure_file_label
 
@@ -170,9 +171,12 @@ def _propose(quote, value, reason, contract=None):
             "contract": contract}
 
 
-def _related_quote(root, relative, old, snapshot, key=None):
-    value = snapshot[relative]
+def _related_quote(root, old, passage, key=None):
     if key is not None and not isinstance(key, (tuple, list)):
+        return None
+    relative = passage["file"]
+    value = LoreRepository(root).path(relative).read_text(encoding="utf-8")
+    if source_hash(value) != passage["version"]:
         return None
     candidates = fields(json.loads(value)) if relative.endswith(".json") else [(None, value)]
     matches = [(field_key, text, text.count(old)) for field_key, text in candidates
@@ -181,8 +185,8 @@ def _related_quote(root, relative, old, snapshot, key=None):
         return None
     field_key, text, _ = next(item for item in matches if item[2])
     start = text.index(old)
-    return make_quote(root, relative, field_key, start, start + len(old),
-                      version=source_hash(value), original=old)
+    return {"file": relative, "stage": passage["stage"], "field": field_key, "start": start,
+            "end": start + len(old), "original": old, "version": passage["version"]}
 
 
 def request_revision(root, model, turns, quote, token=None):
@@ -196,25 +200,10 @@ def request_revision(root, model, turns, quote, token=None):
     raw, _ = source_text(root, relative, quote["field"])
     if source_hash(raw) != quote["version"]:
         raise ValueError("引用的原文已变化，请重新引用后再发送。")
-    catalog = source_catalog(root)
-    snapshot = {rel: LoreRepository(root).path(rel).read_text(encoding="utf-8") for rel in catalog}
-    keywords = set(re.findall(r"[\w\u4e00-\u9fff]{2,12}", quote["original"])[:36])
-    ordered = sorted(catalog, key=lambda rel: (
-        rel != relative, not (chapter_number(relative) and chapter_number(relative) == chapter_number(rel)),
-        -sum(word in snapshot[rel] for word in keywords), rel))
-    context = []
-    budget = 78000
-    for rel in ordered:
-        content = snapshot[rel]
-        hit = next((content.find(word) for word in sorted(keywords) if word in content), 0)
-        start = max(0, hit - 550)
-        excerpt = content[start:start + min(3300, budget)]
-        budget -= len(excerpt)
-        context.append({"file": rel, "stage": STAGES[catalog[rel]], "excerpt": excerpt})
-    ledger = StoryLedgerManager(str(root))
-    contract = _read(Path(ledger.chapter_contract_path(chapter_number(relative))))
-    if quote["stage"] == "structure":
-        contract = _read(Path(root) / "story/structure/structure_contract.json")
+    retrieved = search_index(root, quote)
+    passages = defaultdict(list)
+    for passage in retrieved.passages:
+        passages[passage["file"]].append(passage)
     prompt = (
         "你是小说局部改稿助手。只输出一个 JSON 对象，不执行写入。"
         "使用 reply 说明改法，replacement 只包含所引用文字的替换内容，不需要修改时用 null。"
@@ -224,8 +213,8 @@ def request_revision(root, model, turns, quote, token=None):
         "同时检查已生成的关联内容，返回 related 数组，每项有 file、original（逐字引用一处已存在内容）、"
         "replacement、reason、可选 field（JSON 字段路径）、可选完整 contract。"
         "只列出确实受影响并能给出局部替换的内容。避免整文件重写、改变未引用区域或新增文件。"
-        "\n引用位置及原文\n" + _json(quote) + "\n当前内容\n" + raw[:16000]
-        + "\n当前契约\n" + _json(contract)[:18000] + "\n已有生成结果\n" + _json(context)
+        "\n引用位置及原文\n" + _json(quote)
+        + "\n当前契约\n" + retrieved.contract + "\n关联片段\n" + _json(retrieved.passages)
     )
     reply = ai_helper.send_conversation([{"role": "user", "content": prompt}, *history], model)
     raise_if_cancelled(token)
@@ -234,12 +223,13 @@ def request_revision(root, model, turns, quote, token=None):
         if not isinstance(data, dict):
             raise ValueError
     except ValueError:
-        return reply, [], ["本次回复没有可应用的改稿，可继续要求 AI 给出明确替换文本。"]
+        return reply, [], [note for note in (
+            retrieved.status, "本次回复没有可应用的改稿，可继续要求 AI 给出明确替换文本。") if note]
     proposals = []
     primary = _propose(quote, data.get("replacement"), data.get("reply"), data.get("contract"))
     if primary:
         proposals.append(primary)
-    notes = []
+    notes = [retrieved.status] if retrieved.status else []
     occupied = set()
     if primary:
         occupied.add((relative, tuple(quote["field"] or ()), quote["start"], quote["end"]))
@@ -247,14 +237,21 @@ def request_revision(root, model, turns, quote, token=None):
         if not isinstance(item, dict):
             continue
         rel, old, key = item.get("file"), item.get("original"), item.get("field")
-        if not isinstance(rel, str) or rel not in snapshot or not isinstance(old, str) or not old.strip():
+        if not isinstance(rel, str) or not isinstance(old, str) or not old.strip():
             continue
+        evidence = [piece for piece in passages.get(rel, []) if old in piece["excerpt"]
+                    and (key is None or key == piece.get("field"))]
+        if not evidence:
+            continue
+        reference = evidence[0]
+        if key is None and all(piece.get("field") == reference.get("field") for piece in evidence):
+            key = reference.get("field")
         try:
-            source = _related_quote(root, rel, old, snapshot, key)
+            source = _related_quote(root, old, reference, key)
         except (OSError, ValueError, TypeError, KeyError):
             source = None
         if source is None:
-            notes.append(f"{source_label(rel, catalog[rel])}的关联改稿无法唯一定位，请重新引用。")
+            notes.append(f"{source_label(rel, reference['stage'])}的关联改稿无法唯一定位，请重新引用。")
             continue
         span = (rel, tuple(source["field"] or ()), source["start"], source["end"])
         if span in occupied:
