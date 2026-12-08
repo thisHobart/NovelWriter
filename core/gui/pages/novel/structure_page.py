@@ -91,6 +91,7 @@ class SectionCard(QWidget):
         layout.addWidget(self._summary)
 
         self._full = read_only_text(section.text, serif=True)
+        self._full.setProperty("revisionSource", section.path)
         self._full.setMinimumHeight(240)
         self._full.hide()
         layout.addWidget(self._full)

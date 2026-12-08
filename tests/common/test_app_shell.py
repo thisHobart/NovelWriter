@@ -67,6 +67,68 @@ def wait_for(app, predicate):
     app.processEvents()
 
 
+def test_novel_chat_remains_mounted_and_recovers_project_drafts(app, window, tmp_path):
+    from core.gui.pages.novel.revision_panel import RevisionPanel
+
+    workspace = novel(window)
+    panel = workspace.revision_panel
+    workspace._on_output_dir_changed(workspace.output_dir())
+    window.show()
+    panel.new_button.click()
+    panel.input.setPlainText("还没发送的改稿要求")
+    for key in workspace.pages:
+        workspace._navigate(key)
+        assert workspace.revision_panel is panel and panel.isVisible()
+        assert panel.input.toPlainText() == "还没发送的改稿要求"
+    assert panel.flush()
+    reopened = RevisionPanel(workspace.selected_model, workspace._revision_context, lambda: True)
+    reopened.set_project(workspace.output_dir())
+    assert reopened.input.toPlainText() == "还没发送的改稿要求"
+    reopened.set_project(tmp_path / "another")
+    assert reopened.input.toPlainText() == ""
+    reopened.deleteLater()
+
+
+def test_novel_chat_can_send_preview_apply_and_undo_from_its_normal_controls(app, window, monkeypatch):
+    from pathlib import Path
+
+    from PySide6.QtGui import QTextCursor
+
+    from core.generation import revision_chat as chat
+
+    workspace = novel(window)
+    root = Path(workspace.output_dir())
+    workspace._on_output_dir_changed(str(root))
+    relative = "story/content/chapters/chapter_1.md"
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("雨下了三天。", encoding="utf-8")
+    workspace._navigate("chapters")
+    panel = workspace.revision_panel
+    prose = workspace.chapter_page.prose
+    block = prose.document().findBlockByNumber(1)
+    cursor = QTextCursor(block)
+    cursor.setPosition(block.position() + 5, QTextCursor.KeepAnchor)
+    prose.setTextCursor(cursor)
+    assert workspace._chapter_quote()["original"] == "雨下了三天"
+    monkeypatch.setattr(
+        chat.ai_helper, "send_conversation",
+        lambda *_: '{"reply":"让动作更具体。","replacement":"雨连下三天","related":[]}',
+    )
+    panel.quote_button.click()
+    panel.input.setPlainText("改得更紧凑")
+    panel.send.click()
+    wait_for(app, lambda: not panel.runner.busy)
+    assert path.read_text(encoding="utf-8") == "雨下了三天。"
+    assert panel.session["drafts"][0]["replacement"] == "雨连下三天"
+    panel.apply_button.click()
+    wait_for(app, lambda: not panel.runner.busy)
+    assert path.read_text(encoding="utf-8") == "雨连下三天。"
+    panel._undo(panel.session["drafts"][0]["receipt"])
+    wait_for(app, lambda: not panel.runner.busy)
+    assert path.read_text(encoding="utf-8") == "雨下了三天。"
+
+
 class NovelWork:
     """Runs until released; reporting progress is where a stop request takes effect."""
 

@@ -1998,7 +1998,9 @@ class NarrativeGraphManager:
         reconciled.pop("stale_reason", None)
         reconciled.pop("stale_node_ids", None)
         reconciled["narrative_graph_validation"] = issues
-        reconciled["graph_revalidated_at"] = _now()
+        # A read of an unchanged contract must not invalidate saved edit receipts.
+        if reconciled != contract:
+            reconciled["graph_revalidated_at"] = _now()
         return reconciled, issues
 
     def validate_delta(

@@ -7,18 +7,18 @@
 """
 from __future__ import annotations
 
-from typing import Callable, List, Optional
+from typing import Callable, Optional
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QLabel,
     QVBoxLayout,
     QWidget,
-    QLabel,
 )
 
 from core.gui import theme
-from core.gui.widgets import Card, PageHeader
+from core.gui.widgets import Card, PageHeader, secondary_button
 
 
 class StagePage(QWidget):
@@ -78,6 +78,23 @@ class StagePage(QWidget):
         if not stretch_last:
             self._inspector_layout.addStretch(1)
         self._body.addWidget(self._inspector, 0)
+
+    def set_compact_inspector(self, compact: bool) -> None:
+        if self._body.indexOf(self._inspector) < 0:
+            return
+        if not hasattr(self, "_inspector_button"):
+            self._inspector_button = secondary_button("阶段详情")
+            self._inspector_button.setCheckable(True)
+            self._inspector_button.toggled.connect(self._show_inspector)
+            self.header.add_action(self._inspector_button)
+        self._inspector_button.setVisible(compact)
+        self._show_inspector(compact and self._inspector_button.isChecked(), compact)
+
+    def _show_inspector(self, show: bool, compact: bool = True) -> None:
+        self._inspector_button.setText("返回内容" if show else "阶段详情")
+        self._inspector.setVisible(not compact or show)
+        if self._left_holder is not None:
+            self._left_holder.setVisible(not compact or not show)
 
     def add_card(self, card: Card, stretch: int = 0) -> Card:
         self._inspector_layout.addWidget(card, stretch)

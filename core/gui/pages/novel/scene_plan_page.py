@@ -200,7 +200,11 @@ class ScenePlanPage(StagePage):
 
     def _on_plan_selected(self, row: int) -> None:
         if 0 <= row < len(self._plans):
-            self.plan_view.set_markdown(self._plans[row].text or "（该文件为空）")
+            plan = self._plans[row]
+            self.plan_view.setProperty("revisionSource", plan.path if plan.path.endswith(".md") else None)
+            self.plan_view.set_markdown(plan.text or "（该文件为空）")
+        else:
+            self.plan_view.setProperty("revisionSource", None)
 
     # ---------------------------------------------------------------- 刷新
     def _dependency_rows(self):

@@ -47,6 +47,7 @@ from core.generation.lore_run import (
     recover_interrupted,
     stale_lore,
 )
+from core.generation.story_ledger import source_hash
 from core.gui import theme
 from core.gui.pages.novel.inspector import StepButton
 from core.gui.pages.novel.lore_editor import ROLE_LABELS, LoreEditor
@@ -92,6 +93,7 @@ class MarkdownView(QTextBrowser):
         self.set_markdown(text)
 
     def set_markdown(self, text: str) -> None:
+        self.setProperty("revisionVersion", source_hash(text))
         # QTextBrowser.setMarkdown() 在当前 PySide6 绑定中只有单参数重载；
         # QTextDocument 暴露了 features 参数，可明确启用 GitHub 方言。
         self.document().setMarkdown(
@@ -399,7 +401,10 @@ class LorePage(StagePage):
             edit.setEnabled(not self.generation_busy)
             edit.clicked.connect(lambda: self.edit_file(relative_path, object_path))
             layout.addWidget(edit, 0, Qt.AlignLeft)
-        layout.addWidget(_from_top(read_only_text(text, serif=serif)))
+        view = _from_top(read_only_text(text, serif=serif))
+        if relative_path and relative_path.endswith(".md"):
+            view.setProperty("revisionSource", relative_path)
+        layout.addWidget(view)
         return page
 
     def _titles_tab(self, titles_text: str) -> QWidget:

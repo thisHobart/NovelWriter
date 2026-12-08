@@ -9,9 +9,19 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Optional
 
-from PySide6.QtWidgets import QDialog, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QDialog,
+    QMessageBox,
+    QSplitter,
+    QStackedWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
 
 from core.common.api_providers import PROVIDER_LABELS, configuration_status
 from core.generation.ai_helper import (
@@ -22,7 +32,9 @@ from core.generation.ai_helper import (
 from core.generation.lore_repository import LoreRepository
 from core.generation.lore_run import attention_receipts
 from core.generation.parameters import creation_parameters, normalize_parameters
+from core.generation.revision_chat import make_quote
 from core.generation.stage_pipeline import load_stage_parameters
+from core.generation.story_ledger import source_hash
 from core.generation.workflow_status import (
     BLOCKED,
     COMPLETE,
@@ -33,6 +45,7 @@ from core.gui.model_config_dialog import ModelConfigDialog
 from core.gui.pages.novel.chapter_writing_page import ChapterWritingPage
 from core.gui.pages.novel.lore_page import LorePage
 from core.gui.pages.novel.parameters_page import ParametersPage
+from core.gui.pages.novel.revision_panel import RevisionPanel, _python_offset
 from core.gui.pages.novel.scene_plan_page import ScenePlanPage
 from core.gui.pages.novel.services.step_runner import GenerationWork
 from core.gui.pages.novel.stage_base import StagePage
@@ -80,13 +93,113 @@ class NovelWorkspace(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.stack = QStackedWidget()
-        layout.addWidget(self.stack)
 
         self.pages: Dict[str, QWidget] = {}
         self._build_pages()
+        self.revision_panel = RevisionPanel(self.selected_model, self._revision_context, self._can_apply_revision)
+        self.revision_panel.direct_quote = self._visible_quote
+        self.revision_panel.artifacts_changed.connect(self.refresh_all)
+        self._splitter = QSplitter(Qt.Horizontal)
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.addWidget(self.stack)
+        self._splitter.addWidget(self.revision_panel)
+        self.revision_panel.setMaximumWidth(520)
+        self._splitter.setStretchFactor(0, 1)
+        self._splitter.setStretchFactor(1, 0)
+        self._splitter.setSizes([810, 340])
+        self._splitter.splitterMoved.connect(lambda *_: self._fit_inspector())
+        layout.addWidget(self._splitter)
         self._wire()
         self._populate_backends()
         self._navigate("workflow")
+        self.revision_panel.set_project(self.output_dir())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_inspector()
+
+    def _fit_inspector(self) -> None:
+        page = self.stack.currentWidget()
+        if isinstance(page, StagePage):
+            page.set_compact_inspector(self.stack.width() < 930)
+
+    def _revision_context(self):
+        stage = self._current_key()
+        path = None
+        if stage == "chapters":
+            kind, number = self.chapter_page._selected
+            chapter = next((item for item in self.chapter_page._chapters if item.number == number), None)
+            path = chapter.path if chapter and kind == "chapter" else None
+        elif stage == "scenes":
+            row = self.scene_page.plan_list.currentRow()
+            plans = self.scene_page._plans
+            path = plans[row].path if 0 <= row < len(plans) else None
+        root = Path(self.output_dir()).resolve()
+        return stage, Path(path).resolve().relative_to(root).as_posix() if path else None
+
+    def _chapter_quote(self):
+        stage, relative = self._revision_context()
+        cursor = self.chapter_page.prose.textCursor()
+        if stage != "chapters" or not relative or not cursor.hasSelection():
+            return None
+        doc = cursor.document()
+        start = doc.findBlock(cursor.selectionStart())
+        end = doc.findBlock(cursor.selectionEnd())
+        if start.blockNumber() == 0:
+            return None
+        try:
+            raw = (Path(self.output_dir()) / relative).read_text(encoding="utf-8")
+            version = self.chapter_page.prose.property("revisionVersion")
+            if source_hash(raw) != version:
+                return None
+            lines = []
+            offset = 0
+            for line in raw.splitlines(keepends=True):
+                stripped = line.strip()
+                if stripped and not stripped.startswith("#"):
+                    lines.append((offset + len(line) - len(line.lstrip()), stripped))
+                offset += len(line)
+            first, last = lines[start.blockNumber() - 1], lines[end.blockNumber() - 1]
+            if first[1] != start.text() or last[1] != end.text():
+                return None
+            return make_quote(
+                self.output_dir(), relative, None,
+                first[0] + _python_offset(first[1], cursor.selectionStart() - start.position()),
+                last[0] + _python_offset(last[1], cursor.selectionEnd() - end.position()),
+                version=version,
+            )
+        except (OSError, IndexError, ValueError):
+            return None
+
+    def _visible_quote(self):
+        if self._current_key() == "chapters":
+            return self._chapter_quote()
+        root = Path(self.output_dir()).resolve()
+        found = []
+        for view in self.stack.currentWidget().findChildren(QTextEdit):
+            source = view.property("revisionSource")
+            if not source or not view.isVisible() or not view.textCursor().hasSelection():
+                continue
+            path = Path(source)
+            path = (path if path.exists() else root / path).resolve()
+            snippet = view.textCursor().selectedText().replace("\u2029", "\n")
+            try:
+                relative = path.relative_to(root).as_posix()
+                raw = path.read_text(encoding="utf-8")
+                version = view.property("revisionVersion")
+                if snippet.strip() and source_hash(raw) == version and raw.count(snippet) == 1:
+                    start = raw.index(snippet)
+                    found.append(make_quote(root, relative, None, start, start + len(snippet),
+                                            version=version))
+            except (OSError, ValueError):
+                continue
+        return found[0] if len(found) == 1 else None
+
+    def _can_apply_revision(self) -> bool:
+        if self.runner.busy:
+            self.status.set_dirty("已有生成任务在运行", "生成结束后可应用改稿。")
+            return False
+        return self.lore_page.resolve_draft()
 
     # ================================================== 主窗调用（见 core.gui.feature）
     @property
@@ -110,10 +223,15 @@ class NovelWorkspace(QWidget):
                 return False
             if answer == QMessageBox.Discard:
                 self.parameters_page.load()
-        return True
+        return self.revision_panel.flush()
 
     def can_close(self) -> bool:
-        return self.lore_page.resolve_draft()
+        if self.revision_panel.saving_artifact:
+            return False
+        if not self.lore_page.resolve_draft() or not self.revision_panel.flush():
+            return False
+        self.revision_panel.runner.cancel_current()
+        return True
 
     def cancel_selected(self, _channel: str | None) -> None:
         self.runner.cancel_current()
@@ -265,6 +383,9 @@ class NovelWorkspace(QWidget):
 
     def _on_task_requested(self, work: Callable, busy_button, busy_text: str,
                            on_success: Optional[Callable]) -> None:
+        if self.revision_panel.saving_artifact:
+            self.status.set_dirty("正在保存会话改稿", "改稿保存完成后可继续生成。")
+            return
         if self.runner.busy:
             self.status.set_dirty("已有任务在运行", "同一时刻只允许一个生成任务，请先等待或点「停止」。")
             return
@@ -383,6 +504,7 @@ class NovelWorkspace(QWidget):
             page.set_output_dir(self.output_dir())
         if page is self.chapter_page:
             page.set_quality_mode(self.parameters_page.quality_mode())
+        self._fit_inspector()
 
     def _on_step_selected(self, key: str) -> None:
         if key.startswith("blocked:"):
@@ -482,6 +604,9 @@ class NovelWorkspace(QWidget):
     def _on_output_dir_changed(self, _path: str) -> None:
         if not self.lore_page.resolve_draft():
             self.parameters_page.output_dir_edit.setText(self.lore_page.output_dir)
+            return
+        if not self.revision_panel.set_project(self.output_dir()):
+            self.parameters_page.output_dir_edit.setText(str(self.revision_panel.store.root))
             return
         self.refresh_all()
 

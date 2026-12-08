@@ -44,6 +44,7 @@ from core.generation.domain_profiles import (
     QUALITY_LOOP_LABELS,
     QUALITY_LOOP_MODES,
 )
+from core.generation.story_ledger import source_hash
 
 QUALITY_LOOP_HINTS = {
     "off": "只生成正文，不做题材评审。调用量约为标准档的四成。",
@@ -82,6 +83,7 @@ class ProseView(QTextEdit):
             f"QTextEdit {{ background: {theme.CANVAS}; border: none; }}")
 
     def set_chapter(self, title: str, text: str) -> None:
+        self.setProperty("revisionVersion", source_hash(text))
         self.setHtml("".join(self._document(title, text, [])))
 
     def set_draft(self, title: str, text: str, marks: List[Tuple[str, str, str]]) -> None:
@@ -90,6 +92,7 @@ class ProseView(QTextEdit):
         marks 是 (锚点名, 原文片段, 严重程度) 三元组。锚点让右栏点一条就能滚到
         正文对应位置——问题清单和正文必须能互相指认，否则清单还是要人自己去找。
         """
+        self.setProperty("revisionVersion", None)
         self.setHtml("".join(self._document(title, text, marks)))
 
     # ------------------------------------------------------------------ 内部
