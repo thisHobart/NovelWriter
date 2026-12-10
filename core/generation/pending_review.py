@@ -21,9 +21,11 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from core.generation.helper_fns import archive_failed_generation
+
 PENDING_DIR = os.path.join("quality", "pending_review")
 
-#: 一稿只写到一半就被拦下（场景级闸门）。没有完整章节，谈不上放行与定向重修。
+#: 规划或场景阶段未通过，保底稿没有可继续章节复审的快照。
 STAGE_SCENE = "scene"
 #: 整章写完了，卡在章节级检查。快照齐全，可以重修，也可以人工放行。
 STAGE_CHAPTER = "chapter"
@@ -453,3 +455,33 @@ def build(
         snapshot=snapshot or {},
         verdict_unavailable=bool(verdict_unavailable),
     )
+
+
+def save_fallback(
+    output_dir: str,
+    chapter_number: int,
+    *,
+    message: str,
+    scenes: List[str],
+    review: Optional[Dict[str, Any]] = None,
+    snapshot: Optional[Dict[str, Any]] = None,
+    verdict_unavailable: bool = False,
+    label: str = "chapter",
+) -> tuple[PendingReview, str]:
+    """Expose readable prose in the workbench and archive it as a Markdown draft."""
+    available = [scene for scene in scenes if scene and scene.strip()]
+    if not available:
+        previous = load(output_dir, chapter_number)
+        if previous and previous.prose.strip():
+            return previous, _path(output_dir, chapter_number)
+    record = build(
+        chapter_number,
+        message=message,
+        review=review,
+        prose="\n\n---\n\n".join(available),
+        prose_path=archive_failed_generation(output_dir, chapter_number, available, label=label),
+        stage=STAGE_CHAPTER if snapshot else STAGE_SCENE,
+        snapshot=snapshot,
+        verdict_unavailable=verdict_unavailable,
+    )
+    return record, save(record, output_dir)

@@ -18,7 +18,6 @@ from dataclasses import dataclass, asdict
 
 from agents.base.agent import BaseAgent, AgentResult
 from core.generation.helper_fns import (
-    archive_failed_generation,
     open_file,
     write_file,
     read_json,
@@ -42,6 +41,7 @@ from core.generation.chapter_generation_loop import (
     ChapterGenerationLoop,
     QualityGateError,
     restore_result,
+    snapshot_of,
 )
 from core.generation.chapter_acceptance import ChapterAcceptanceError
 from core.generation.conflict_briefing import (
@@ -564,7 +564,7 @@ class ChapterWritingAgent(BaseAgent):
         return chapters
         
     def _acceptance_conflict_result(
-        self, chapter_number: int, error: "ChapterAcceptanceError"
+        self, chapter_number: int, error: "ChapterAcceptanceError", *, result=None, label="chapter"
     ) -> AgentResult:
         """Report a blocked acceptance in the words the author needs to act on."""
         briefing = build_briefing(chapter_number, error.report.blocking_issues)
@@ -575,10 +575,24 @@ class ChapterWritingAgent(BaseAgent):
             error.adjudication,
         )
         self.logger.error("Chapter %s acceptance blocked: %s", chapter_number, message)
+        draft_data = {}
+        if result is not None:
+            record, path = pending_review.save_fallback(
+                self.output_dir, chapter_number, message=message, scenes=result.scenes,
+                snapshot=snapshot_of(result), label=label,
+            )
+            if record.prose_path:
+                message += "。保底稿已保存，可在「待复审」阅读"
+                draft_data = {
+                    "archived_partial_prose": record.prose_path,
+                    "pending_review": path,
+                    "pending_review_chapter": chapter_number,
+                }
         return AgentResult(
             success=False,
             data={
                 "chapter_number": chapter_number,
+                **draft_data,
                 "needs_human_decision": needs_author_decision(
                     briefing, error.adjudication
                 ),
@@ -823,7 +837,7 @@ class ChapterWritingAgent(BaseAgent):
             return AgentResult(
                 success=False, data={}, metrics={},
                 messages=[
-                    f"第 {chapter_number} 章只写到一半就被闸门拦下，没有完整章节可用；"
+                    f"第 {chapter_number} 章缺少可继续复审的记录。"
                     "请重写本章，或先回场景规划改这一章的规划"
                 ],
             )
@@ -885,7 +899,7 @@ class ChapterWritingAgent(BaseAgent):
             else:
                 result = restore_result(record.snapshot)
         except QualityGateError as gate_error:
-            return self._pending_again(chapter_number, record, gate_error)
+            return self._quality_gate_result(chapter_number, gate_error)
 
         output_path = os.path.join(self.output_dir, chapter_info.output_file)
         output_directory = os.path.dirname(output_path)
@@ -910,11 +924,9 @@ class ChapterWritingAgent(BaseAgent):
                 accept,
             )
         except ChapterAcceptanceError as acceptance_error:
-            # 验收挡下的是与既有设定的冲突，要作者裁定契约，不是评分问题；
-            # 待复审记录原样留着，别让它看起来像已经处理完了。
-            return self._acceptance_conflict_result(chapter_number, acceptance_error)
+            return self._acceptance_conflict_result(chapter_number, acceptance_error, result=result)
         except QualityGateError as gate_error:
-            return self._pending_again(chapter_number, record, gate_error)
+            return self._quality_gate_result(chapter_number, gate_error, snapshot=snapshot_of(result))
 
         pending_review.clear(self.output_dir, chapter_number)
         result_data = {
@@ -932,39 +944,29 @@ class ChapterWritingAgent(BaseAgent):
             metrics={"retry_count": getattr(result, "retry_count", 0)},
         )
 
-    def _pending_again(
-        self,
-        chapter_number: int,
-        previous: "pending_review.PendingReview",
-        gate_error: QualityGateError,
-    ) -> AgentResult:
-        """复审这一轮没成：把记录换成最新一稿的结论，章节留在待复审。"""
-        prose = "\n\n---\n\n".join(gate_error.partial_scenes) or previous.prose
-        record = pending_review.build(
-            chapter_number,
-            message=str(gate_error),
-            review=gate_error.review or {},
-            prose=prose,
-            prose_path=previous.prose_path,
-            stage=(
-                pending_review.STAGE_CHAPTER
-                if gate_error.snapshot
-                else pending_review.STAGE_SCENE
-            ),
-            snapshot=gate_error.snapshot or previous.snapshot,
-            verdict_unavailable=gate_error.verdict_unavailable,
+    def _quality_gate_result(self, chapter_number, error, *, snapshot=None, label="chapter"):
+        snapshot = error.snapshot or snapshot or {}
+        record, path = pending_review.save_fallback(
+            self.output_dir, chapter_number, message=str(error),
+            scenes=error.partial_scenes or snapshot.get("scenes", []),
+            review=error.review, snapshot=snapshot,
+            verdict_unavailable=error.verdict_unavailable, label=label,
         )
-        pending_review.save(record, self.output_dir)
-        self.logger.error(
-            "Chapter %s is still pending review: %s", chapter_number, gate_error
-        )
+        self.logger.error("Chapter %s is pending review: %s", chapter_number, error)
+        message = str(error)
+        if record.components:
+            message += f"（{record.verdict}）"
+        if record.prose.strip():
+            message += "；保底稿已保存，可在「待复审」阅读"
         return AgentResult(
             success=False,
             data={
                 "chapter_number": chapter_number,
+                "archived_partial_prose": record.prose_path,
+                "pending_review": path,
                 "pending_review_chapter": chapter_number,
             },
-            messages=[f"{gate_error}；{record.headline}，仍待复审"],
+            messages=[message],
             metrics={},
         )
 
@@ -1101,49 +1103,8 @@ class ChapterWritingAgent(BaseAgent):
                 on_plan_revised=save_revised_plan,
             )
         except QualityGateError as gate_error:
-            archived = archive_failed_generation(
-                self.output_dir,
-                chapter_info.chapter_number,
-                gate_error.partial_scenes,
-                label="short_story" if is_short_story else "chapter",
-            )
-            self.logger.error(
-                "Chapter %s failed the quality gate: %s%s",
-                chapter_info.chapter_number,
-                gate_error,
-                f" Partial prose archived at {archived}." if archived else "",
-            )
-            # 闸门手上的结论收成一份待复审记录：这一稿正文、按严重程度排好的
-            # 问题清单、以及重修与放行要用的现场，全在一个文件里。此前这些散
-            # 在归档目录和评审目录两处，作者得自己对时间戳才能拼出问题是什么。
-            record = pending_review.build(
-                chapter_info.chapter_number,
-                message=str(gate_error),
-                review=gate_error.review,
-                prose="\n\n---\n\n".join(gate_error.partial_scenes),
-                prose_path=archived,
-                stage=(
-                    pending_review.STAGE_CHAPTER
-                    if gate_error.snapshot
-                    else pending_review.STAGE_SCENE
-                ),
-                snapshot=gate_error.snapshot,
-                verdict_unavailable=gate_error.verdict_unavailable,
-            )
-            record_path = pending_review.save(record, self.output_dir)
-            message = str(gate_error)
-            if record.components:
-                message += f"（{record.verdict}）"
-            message += f"；{record.headline}，已标为待复审"
-            return AgentResult(
-                success=False,
-                data={
-                    "archived_partial_prose": archived,
-                    "pending_review": record_path,
-                    "pending_review_chapter": chapter_info.chapter_number,
-                },
-                messages=[message],
-                metrics={},
+            return self._quality_gate_result(
+                chapter_info.chapter_number, gate_error, label="short_story" if is_short_story else "chapter",
             )
 
         for waiver in domain_loop_result.gate_waivers:
@@ -1192,7 +1153,13 @@ class ChapterWritingAgent(BaseAgent):
             # every later chapter too — so carry the decision the author
             # will have to make into the result rather than a bare repr.
             return self._acceptance_conflict_result(
-                chapter_info.chapter_number, acceptance_error
+                chapter_info.chapter_number, acceptance_error, result=domain_loop_result,
+                label="short_story" if is_short_story else "chapter",
+            )
+        except QualityGateError as gate_error:
+            return self._quality_gate_result(
+                chapter_info.chapter_number, gate_error, snapshot=snapshot_of(domain_loop_result),
+                label="short_story" if is_short_story else "chapter",
             )
         # 这一章过了闸门也过了验收，之前那次失败的待复审记录不再成立。
         pending_review.clear(self.output_dir, chapter_info.chapter_number)

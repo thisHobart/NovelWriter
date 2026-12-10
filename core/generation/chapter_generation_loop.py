@@ -537,8 +537,7 @@ class ChapterGenerationLoop:
                 on_plan_revised,
             )
         except DomainReviewError as error:
-            # 章节闸门那一处自己带着完整现场兜住了；能落到这里的是规划评审与
-            # 场景评审失灵，那时整章还没写完，交出去的只有半稿。
+            # 这里处理写作准备阶段没有专门恢复分支的评审错误。
             raise self._verdict_unavailable(chapter_number, error) from error
 
     def _run(
@@ -648,86 +647,100 @@ class ChapterGenerationLoop:
             except PlanningContractError as exc:
                 raise QualityGateError(str(exc), chapter_number=chapter_number) from exc
 
+        draft_failure = None
         if not reviews_enabled:
             plan_review = skipped_review("plan")
         else:
-            plan_review = self.reviewer.review_plan(
-                current_plan, contract, case_bible, suspense_ledger
-            )
-            self.ledger.save_review(chapter_number, "plan", plan_review.to_dict())
+            original_contract = contract
+            try:
+                plan_review = self.reviewer.review_plan(
+                    current_plan, contract, case_bible, suspense_ledger
+                )
+                self.ledger.save_review(chapter_number, "plan", plan_review.to_dict())
 
-            unmet_asks: List[str] = []
-            for attempt in range(self.max_plan_retries):
-                if plan_review.passed:
-                    break
-                retry_count += 1
-                requested = plan_review.asks
-                previous_average = plan_review.average_score
-                self.logger.warning(
-                    "Chapter %s plan failed domain gate (attempt %s): %s",
-                    chapter_number,
-                    attempt + 1,
-                    "; ".join(requested) or "评审未给出具体修复项",
-                )
-                revised_plan = self.reviewer.revise_plan(
-                    current_plan, plan_review, contract, unmet_asks=unmet_asks
-                )
-                if not parse_scene_sections(revised_plan):
-                    raise QualityGateError(
-                        "场景规划修订结果没有可解析的场景标题", chapter_number=chapter_number
-                    )
-                current_plan = revised_plan
-                plan_revised = True
-                if not self.require_planning_contract:
-                    contract = self.reviewer.build_chapter_contract(
+                unmet_asks: List[str] = []
+                for attempt in range(self.max_plan_retries):
+                    if plan_review.passed:
+                        break
+                    retry_count += 1
+                    requested = plan_review.asks
+                    previous_average = plan_review.average_score
+                    self.logger.warning(
+                        "Chapter %s plan failed domain gate (attempt %s): %s",
                         chapter_number,
+                        attempt + 1,
+                        "; ".join(requested) or "评审未给出具体修复项",
+                    )
+                    revised_plan = self.reviewer.revise_plan(
+                        current_plan, plan_review, contract, unmet_asks=unmet_asks
+                    )
+                    if not parse_scene_sections(revised_plan):
+                        raise QualityGateError(
+                            "场景规划修订结果没有可解析的场景标题", chapter_number=chapter_number
+                        )
+                    current_plan = revised_plan
+                    plan_revised = True
+                    if not self.require_planning_contract:
+                        contract = self.reviewer.build_chapter_contract(
+                            chapter_number,
+                            current_plan,
+                            parameters,
+                            lore,
+                            case_bible,
+                            suspense_ledger,
+                        )
+                        contract = self._apply_case_bible_knowledge_boundaries(
+                            contract, case_bible, chapter_number
+                        )
+                    plan_review = self.reviewer.review_plan(
                         current_plan,
-                        parameters,
-                        lore,
+                        contract,
                         case_bible,
                         suspense_ledger,
+                        repairs_requested=requested,
                     )
-                    contract = self._apply_case_bible_knowledge_boundaries(
-                        contract, case_bible, chapter_number
+                    self.ledger.save_review(
+                        chapter_number, f"plan_retry_{attempt + 1}", plan_review.to_dict()
                     )
-                plan_review = self.reviewer.review_plan(
-                    current_plan,
-                    contract,
-                    case_bible,
-                    suspense_ledger,
-                    repairs_requested=requested,
-                )
-                self.ledger.save_review(
-                    chapter_number, f"plan_retry_{attempt + 1}", plan_review.to_dict()
-                )
-                unmet_asks = plan_review.unmet_asks_from(requested)
-                improved = plan_review.average_score > previous_average
-                if not improved and self._retry_is_stuck(plan_review, requested):
-                    self.logger.warning(
-                        "Chapter %s plan stopped retrying: the same repairs survived "
-                        "their own revision",
-                        chapter_number,
-                    )
-                    break
+                    unmet_asks = plan_review.unmet_asks_from(requested)
+                    improved = plan_review.average_score > previous_average
+                    if not improved and self._retry_is_stuck(plan_review, requested):
+                        self.logger.warning(
+                            "Chapter %s plan stopped retrying: the same repairs survived "
+                            "their own revision",
+                            chapter_number,
+                        )
+                        break
 
-            if not plan_review.passed:
-                stage_label = f"第 {chapter_number} 章场景规划"
-                reason = waiver_reason(plan_review, stage_label)
-                if reason is None:
-                    raise QualityGateError(
-                        f"{stage_label}在 {self.max_plan_retries} 次修订后"
-                        f"仍未通过{profile.label}质量检查",
-                        chapter_number=chapter_number,
-                    )
-                self.logger.warning("Chapter %s plan waived: %s", chapter_number, reason)
-                plan_review = plan_review.waive(reason)
-                gate_waivers.append(reason)
-                self.ledger.save_review(chapter_number, "plan_waived", plan_review.to_dict())
+                if not plan_review.passed:
+                    stage_label = f"第 {chapter_number} 章场景规划"
+                    reason = waiver_reason(plan_review, stage_label)
+                    if reason is None:
+                        raise QualityGateError(
+                            f"{stage_label}在 {self.max_plan_retries} 次修订后"
+                            f"仍未通过{profile.label}质量检查",
+                            chapter_number=chapter_number,
+                            review=plan_review.to_dict(),
+                        )
+                    self.logger.warning("Chapter %s plan waived: %s", chapter_number, reason)
+                    plan_review = plan_review.waive(reason)
+                    gate_waivers.append(reason)
+                    self.ledger.save_review(chapter_number, "plan_waived", plan_review.to_dict())
+
+            except (QualityGateError, DomainReviewError) as error:
+                # 规划可解析但评分没过时，按原规划写一份保底稿。
+                draft_failure = (
+                    error if isinstance(error, QualityGateError)
+                    else self._verdict_unavailable(chapter_number, error)
+                )
+                current_plan, contract = plan_content, original_contract
+                plan_revised = False
 
         if plan_revised and on_plan_revised:
             on_plan_revised(current_plan)
 
-        contract = self.ledger.save_contract(chapter_number, contract, current_plan)
+        if draft_failure is None:
+            contract = self.ledger.save_contract(chapter_number, contract, current_plan)
         scenes = parse_scene_sections(current_plan)
         if not scenes:
             raise QualityGateError("场景规划中没有可生成的场景", chapter_number=chapter_number)
@@ -764,65 +777,13 @@ class ChapterGenerationLoop:
                     chapter_number=chapter_number,
                 )
 
-            if not reviews_enabled:
-                generated_scenes.append(prose)
+            # Keep the first readable draft before asking the review model.
+            generated_scenes.append(prose)
+            if not reviews_enabled or draft_failure is not None:
                 scene_reviews.append(skipped_review(f"scene_{index}"))
                 continue
 
-            review = self.reviewer.review_scene(
-                prose,
-                scene_plan,
-                index,
-                previous_tail,
-                next_scene_plan,
-                contract,
-                case_bible,
-                suspense_ledger,
-            )
-            self.ledger.save_review(chapter_number, f"scene_{index}", review.to_dict())
-
-            # 保留历次重修中最好的一稿：重修不保证单调变好，放弃时该交出最好的
-            # 结果，而不是碰巧最后生成的那一稿。
-            best_prose, best_review = prose, review
-            unmet_asks = []
-            # 这一场自己的对话：几轮重修共用一段，模型看得见它上一稿改了什么。
-            dialogue = SceneDialogue() if self._scene_dialogue else None
-            for attempt in range(self.max_scene_retries):
-                if review.passed:
-                    break
-                retry_count += 1
-                if best_review.average_score > review.average_score:
-                    # 上一轮改差了。接着这一稿往下改，退步会一路累积；退回目前
-                    # 最好的一稿重来，每轮至少从同一个高度出发。评审必须跟着一起
-                    # 回退，否则它引用的原文根本不在待修订的稿子里。
-                    prose, review = best_prose, best_review
-                requested = review.asks
-                self.logger.warning(
-                    "Chapter %s Scene %s failed domain gate (attempt %s, avg %.2f/%.2f): %s",
-                    chapter_number,
-                    index,
-                    attempt + 1,
-                    review.average_score,
-                    review.pass_average,
-                    "; ".join(requested) or "评审未给出具体修复项",
-                )
-                prose = self.reviewer.revise_scene(
-                    prose,
-                    review,
-                    scene_plan,
-                    previous_tail,
-                    next_scene_plan,
-                    contract,
-                    unmet_asks=unmet_asks,
-                    dialogue=dialogue,
-                    continuity_rules=continuity_rules if index == 1 else (),
-                )
-                if not prose or not prose.strip():
-                    raise QualityGateError(
-                        f"第 {chapter_number} 章场景 {index} 的修订正文为空",
-                        partial_scenes=generated_scenes,
-                        chapter_number=chapter_number,
-                    )
+            try:
                 review = self.reviewer.review_scene(
                     prose,
                     scene_plan,
@@ -832,49 +793,114 @@ class ChapterGenerationLoop:
                     contract,
                     case_bible,
                     suspense_ledger,
-                    repairs_requested=requested,
                 )
-                self.ledger.save_review(
-                    chapter_number,
-                    f"scene_{index}_retry_{attempt + 1}",
-                    review.to_dict(),
-                )
-                improved = review.average_score > best_review.average_score
-                if review.passed or improved:
-                    best_prose, best_review = prose, review
-                unmet_asks = review.unmet_asks_from(requested)
-                if not review.passed and not improved and self._retry_is_stuck(review, requested):
+                self.ledger.save_review(chapter_number, f"scene_{index}", review.to_dict())
+
+                # 保留历次重修中最好的一稿：重修不保证单调变好，放弃时该交出最好的
+                # 结果，而不是碰巧最后生成的那一稿。
+                best_prose, best_review = prose, review
+                unmet_asks = []
+                # 这一场自己的对话：几轮重修共用一段，模型看得见它上一稿改了什么。
+                dialogue = SceneDialogue() if self._scene_dialogue else None
+                for attempt in range(self.max_scene_retries):
+                    if review.passed:
+                        break
+                    retry_count += 1
+                    if best_review.average_score > review.average_score:
+                        # 上一轮改差了。接着这一稿往下改，退步会一路累积；退回目前
+                        # 最好的一稿重来，每轮至少从同一个高度出发。评审必须跟着一起
+                        # 回退，否则它引用的原文根本不在待修订的稿子里。
+                        prose, review = best_prose, best_review
+                    requested = review.asks
                     self.logger.warning(
-                        "Chapter %s Scene %s stopped retrying: %s",
+                        "Chapter %s Scene %s failed domain gate (attempt %s, avg %.2f/%.2f): %s",
                         chapter_number,
                         index,
-                        "the same repairs survived their own revision"
-                        if unmet_asks
-                        else "no actionable feedback, no gain",
+                        attempt + 1,
+                        review.average_score,
+                        review.pass_average,
+                        "; ".join(requested) or "评审未给出具体修复项",
                     )
-                    break
+                    revised_prose = self.reviewer.revise_scene(
+                        prose,
+                        review,
+                        scene_plan,
+                        previous_tail,
+                        next_scene_plan,
+                        contract,
+                        unmet_asks=unmet_asks,
+                        dialogue=dialogue,
+                        continuity_rules=continuity_rules if index == 1 else (),
+                    )
+                    if not revised_prose or not revised_prose.strip():
+                        raise QualityGateError(
+                            f"第 {chapter_number} 章场景 {index} 的修订正文为空",
+                            partial_scenes=generated_scenes,
+                            chapter_number=chapter_number,
+                            review=best_review.to_dict(),
+                        )
+                    prose = revised_prose
+                    review = self.reviewer.review_scene(
+                        prose,
+                        scene_plan,
+                        index,
+                        previous_tail,
+                        next_scene_plan,
+                        contract,
+                        case_bible,
+                        suspense_ledger,
+                        repairs_requested=requested,
+                    )
+                    self.ledger.save_review(
+                        chapter_number,
+                        f"scene_{index}_retry_{attempt + 1}",
+                        review.to_dict(),
+                    )
+                    improved = review.average_score > best_review.average_score
+                    if review.passed or improved:
+                        best_prose, best_review = prose, review
+                        generated_scenes[-1] = best_prose
+                    unmet_asks = review.unmet_asks_from(requested)
+                    if not review.passed and not improved and self._retry_is_stuck(review, requested):
+                        self.logger.warning(
+                            "Chapter %s Scene %s stopped retrying: %s",
+                            chapter_number,
+                            index,
+                            "the same repairs survived their own revision"
+                            if unmet_asks
+                            else "no actionable feedback, no gain",
+                        )
+                        break
 
-            prose, review = best_prose, best_review
-            if not review.passed:
-                stage_label = f"第 {chapter_number} 章场景 {index}"
-                reason = waiver_reason(review, stage_label)
-                if reason is None:
-                    raise QualityGateError(
-                        f"{stage_label} 在 {self.max_scene_retries} 次修订后仍未通过质量检查",
-                        partial_scenes=[*generated_scenes, prose],
-                        chapter_number=chapter_number,
-                        review=review.to_dict(),
+                prose, review = best_prose, best_review
+                if not review.passed:
+                    stage_label = f"第 {chapter_number} 章场景 {index}"
+                    reason = waiver_reason(review, stage_label)
+                    if reason is None:
+                        raise QualityGateError(
+                            f"{stage_label} 在 {self.max_scene_retries} 次修订后仍未通过质量检查",
+                            partial_scenes=generated_scenes,
+                            chapter_number=chapter_number,
+                            review=review.to_dict(),
+                        )
+                    self.logger.warning(
+                        "Chapter %s Scene %s waived: %s", chapter_number, index, reason
                     )
-                self.logger.warning(
-                    "Chapter %s Scene %s waived: %s", chapter_number, index, reason
-                )
-                review = review.waive(reason)
-                gate_waivers.append(reason)
-                self.ledger.save_review(
-                    chapter_number, f"scene_{index}_waived", review.to_dict()
-                )
-            generated_scenes.append(prose)
-            scene_reviews.append(review)
+                    review = review.waive(reason)
+                    gate_waivers.append(reason)
+                    self.ledger.save_review(
+                        chapter_number, f"scene_{index}_waived", review.to_dict()
+                    )
+                generated_scenes[-1] = prose
+                scene_reviews.append(review)
+            except QualityGateError as error:
+                draft_failure = error
+            except DomainReviewError as error:
+                draft_failure = self._verdict_unavailable(chapter_number, error)
+
+        if draft_failure is not None:
+            draft_failure.partial_scenes = list(generated_scenes)
+            raise draft_failure
 
         # 这里不再检查取消：所有场景都已生成，收尾（评审与验收）应当走完，
         # 否则取消等于丢掉一整章的成果。下一章开始前才是下一个安全点。
@@ -983,18 +1009,28 @@ class ChapterGenerationLoop:
         # 回规划里改，改完把这一章重写一遍。不这么做的话，这几条只能停在待复审
         # 等人来动手，而人要做的事和这里一模一样。
         if blocked and self._confirmed_plan_faults and plan_repairs_used < self.max_plan_repairs:
-            rerun = self._repair_plan_and_rerun(
-                chapter_number=chapter_number,
-                current_plan=current_plan,
-                contract=contract,
-                chapter_review=chapter_review,
-                faults=list(self._confirmed_plan_faults),
-                parameters=parameters,
-                lore=lore,
-                generate_scene=generate_scene,
-                on_plan_revised=on_plan_revised,
-                plan_repairs_used=plan_repairs_used,
-            )
+            try:
+                rerun = self._repair_plan_and_rerun(
+                    chapter_number=chapter_number,
+                    current_plan=current_plan,
+                    contract=contract,
+                    chapter_review=chapter_review,
+                    faults=list(self._confirmed_plan_faults),
+                    parameters=parameters,
+                    lore=lore,
+                    generate_scene=generate_scene,
+                    on_plan_revised=on_plan_revised,
+                    plan_repairs_used=plan_repairs_used,
+                )
+            except QualityGateError as error:
+                if not error.partial_scenes:
+                    error.partial_scenes = list(result.scenes)
+                raise
+            except DomainReviewError as error:
+                failure = self._verdict_unavailable(chapter_number, error)
+                if not failure.partial_scenes:
+                    failure.partial_scenes = list(result.scenes)
+                raise failure from error
             if rerun is not None:
                 return rerun
 
@@ -1413,7 +1449,7 @@ class ChapterGenerationLoop:
                     else previous_chapter_tail
                 )
                 next_scene_plan = scenes[target] if target < len(scenes) else ""
-                generated_scenes[target - 1] = self.reviewer.revise_scene(
+                revised_prose = self.reviewer.revise_scene(
                     generated_scenes[target - 1],
                     repair_review,
                     scenes[target - 1],
@@ -1437,10 +1473,12 @@ class ChapterGenerationLoop:
                         else ()
                     ),
                 )
-                if not generated_scenes[target - 1].strip():
-                    raise QualityGateError(
-                        f"第 {chapter_number} 章场景 {target} 的章节级修订正文为空"
+                if not revised_prose or not revised_prose.strip():
+                    raise DomainReviewError(
+                        f"第 {chapter_number} 章场景 {target} 的章节级修订正文为空",
+                        stage="chapter_revision",
                     )
+                generated_scenes[target - 1] = revised_prose
 
                 scene_review = self.reviewer.review_scene(
                     generated_scenes[target - 1],

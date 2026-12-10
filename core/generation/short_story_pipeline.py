@@ -7,12 +7,12 @@ compatible with existing NovelWriter workspaces.
 """
 from __future__ import annotations
 
+from core.generation import pending_review
 from core.generation.errors import fail
 from core.generation.lore_repository import lore_context
 from core.generation.ai_helper import send_prompt, get_backend
 import re
 from core.generation.helper_fns import (
-    archive_failed_generation,
     open_file,
     write_file,
     save_prompt_to_file,
@@ -83,9 +83,7 @@ class ShortStoryPipeline:
         self.cancel_token = CancelToken()
         self.dir_manager = get_directory_manager(app.get_output_dir(), use_new_structure=True)
 
-    def _write_short_story_prose(
-        self, request: "WritingRequest", _decision_regeneration_attempt: int = 0
-    ):
+    def _write_short_story_prose(self, request: "WritingRequest"):
         """Generate a short story through the same design-generation-review loop.
 
         Short stories are treated as chapter 1 so they share one code path with
@@ -228,15 +226,7 @@ class ShortStoryPipeline:
                 on_plan_revised=save_revised_plan,
             )
         except QualityGateError as gate_error:
-            archived = archive_failed_generation(
-                output_dir, 1, gate_error.partial_scenes, label="short_story"
-            )
-            self.app.logger.error(
-                f"Short story failed the quality gate: {gate_error}"
-                + (f" Partial prose archived at {archived}." if archived else "")
-            )
-            detail = f"\n\n已生成的部分正文归档在：\n{archived}" if archived else ""
-            show_error("质量检查未通过", f"{gate_error}{detail}")
+            self._show_fallback(output_dir, gate_error)
             return
 
         for waiver in loop_result.gate_waivers:
@@ -259,15 +249,27 @@ class ShortStoryPipeline:
                 ),
             )
         except ChapterAcceptanceError as acceptance_error:
-            summary = self._handle_acceptance_conflict(
-                1, acceptance_error, output_dir
+            record, _ = pending_review.save_fallback(
+                output_dir, 1, message=str(acceptance_error), scenes=loop_result.scenes, label="short_story",
             )
-            if summary and _decision_regeneration_attempt < 1:
-                return self._write_short_story_prose(
-                    request, _decision_regeneration_attempt + 1
-                )
+            raise RuntimeError(
+                "短篇存在需要作者裁定的契约冲突。请修正故事账本后重新生成。"
+                f"\n\n保底稿已保存，可在「待复审」阅读。\n{record.prose_path}"
+            ) from acceptance_error
+        except QualityGateError as gate_error:
+            self._show_fallback(output_dir, gate_error, loop_result.scenes)
             return
+        pending_review.clear(output_dir, 1)
         self.app.logger.info(f"Short story prose successfully written to: {output_story_filepath}")
+
+    def _show_fallback(self, output_dir, error, scenes=()):
+        record, _ = pending_review.save_fallback(
+            output_dir, 1, message=str(error), scenes=error.partial_scenes or list(scenes),
+            review=error.review, snapshot=error.snapshot,
+            verdict_unavailable=error.verdict_unavailable, label="short_story",
+        )
+        detail = f"\n\n保底稿已保存，可在「待复审」阅读。\n{record.prose_path}" if record.prose_path else ""
+        show_error("质量检查未通过", f"{error}{detail}")
 
     def _load_lore(self, output_dir):
         """Load sanitized lore, tolerating a missing file."""
@@ -321,9 +323,3 @@ class ShortStoryPipeline:
                 self.app.logger.info(f"Loaded and summarized faction info from {factions_json_path}")
                 return format_faction_summary(factions_data)
         return "没有可用的势力信息。"
-
-    def _handle_acceptance_conflict(self, chapter_number, error, output_dir):
-        raise RuntimeError(
-            f"第 {chapter_number} 章存在需要作者裁定的契约冲突；"
-            "请在重新生成前修正故事账本。"
-        ) from error

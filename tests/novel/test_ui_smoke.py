@@ -43,6 +43,20 @@ def test_stage_pages_construct_and_refresh(app, page_class, tmp_path):
     assert page.header is not None
 
 
+def test_chapter_list_keeps_a_fallback_alongside_the_official_version(app, tmp_path):
+    from core.generation import pending_review
+
+    chapter = tmp_path / "story/content/chapters/chapter_1.md"
+    chapter.parent.mkdir(parents=True)
+    chapter.write_text("原来的已验收正文", encoding="utf-8")
+    pending_review.save_fallback(str(tmp_path), 1, message="重写未通过", scenes=["新写的保底正文"])
+    page = ChapterWritingPage()
+    page.set_output_dir(str(tmp_path))
+    assert ("chapter", 1) in page._rows and ("review", 1) in page._rows
+    assert "保底稿" in page.chapter_title.text()
+    assert "新写的保底正文" in page.prose.toPlainText()
+
+
 def test_parameters_page_round_trip(app, tmp_path):
     page = ParametersPage()
     page.output_dir_edit.setText(str(tmp_path))

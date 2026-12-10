@@ -494,7 +494,9 @@ class ChapterWritingPage(StagePage):
             return
         self.quality_card.hide()
         self.review_card.show()
-        self.chapter_title.setText(f"第 {number} 章 · 待复审")
+        has_prose = bool(record.prose.strip())
+        draft_status = "保底稿 · 待复审" if has_prose else "待复审"
+        self.chapter_title.setText(f"第 {number} 章 · {draft_status}")
         self.chapter_meta.setText(record.created_at)
         self.draft_banner.setText(
             (
@@ -511,7 +513,8 @@ class ChapterWritingPage(StagePage):
                 fragment = line.strip()
                 if len(fragment) >= MIN_QUOTE_FRAGMENT:
                     marks.append((issue.id, fragment, issue.kind))
-        self.prose.set_draft(f"第 {number} 章（未通过）", record.prose, marks)
+        prose_title = f"第 {number} 章（保底稿）" if has_prose else f"第 {number} 章"
+        self.prose.set_draft(prose_title, record.prose, marks)
 
         self.review_verdict.setText(record.verdict)
         self.review_scope.setText(
@@ -522,7 +525,7 @@ class ChapterWritingPage(StagePage):
         # 重判一次这一稿——没有清单可照，但也不必整章重写。
         rerun = record.needs_review_rerun and not record.asks_for()
         self.revise_button.setText("重跑评审" if rerun else "照建议重修")
-        self.revise_button.setEnabled(rerun or bool(record.asks_for()))
+        self.revise_button.setEnabled(record.resumable and (rerun or bool(record.asks_for())))
         self.revise_button.setToolTip(
             "重新评审这一稿：通过就直接收进正式稿件，不通过再按新清单重修。"
             if rerun
@@ -531,7 +534,7 @@ class ChapterWritingPage(StagePage):
         self.waive_button.setEnabled(record.resumable)
         self.waive_button.setToolTip(
             "" if record.resumable
-            else "这一稿只写到一半就被拦下，没有完整章节可放行；请重写本章。")
+            else "这份保底稿缺少可用于放行的复审记录，请先核对规划或重写本章。")
 
     def _fill_issues(self, record: Any) -> None:
         while self._issues_layout.count() > 1:
@@ -593,14 +596,15 @@ class ChapterWritingPage(StagePage):
                          f"{chapter.words:,} 字", "done", chapter.path))
             self._rows.append(("chapter", chapter.number))
         written_numbers = {chapter.number for chapter in self._chapters}
-        for number in range(1, (expected or 0) + 1):
-            if number in written_numbers:
+        for number in sorted(set(range(1, (expected or 0) + 1)) | self._pending.keys()):
+            if number in written_numbers and number not in self._pending:
                 continue
             if number == self._running_chapter:
                 rows.append((f"{number:02d}  正在撰写", "", "running", ""))
                 self._rows.append(("running", number))
             elif number in self._pending:
-                rows.append((f"{number:02d}  待复审",
+                draft_label = "保底稿" if self._pending[number].prose.strip() else "待复审"
+                rows.append((f"{number:02d}  {draft_label}",
                              self._pending[number].headline, "review", ""))
                 self._rows.append(("review", number))
             else:
