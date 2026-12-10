@@ -339,7 +339,7 @@ class NovelWorkspace(QWidget):
     def _configure_model(self) -> None:
         if self.runner.busy:
             return
-        dialog = ModelConfigDialog(self.selected_model(), self)
+        dialog = ModelConfigDialog(self.selected_model(), self, disable_transitions=True)
         try:
             if dialog.exec() == QDialog.Accepted:
                 index = self.rail.model_combo.findData(dialog.selected_provider())

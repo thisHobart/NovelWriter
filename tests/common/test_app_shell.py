@@ -227,7 +227,7 @@ class ChooseService:
     provider = "qwen"
     opened_with = []
 
-    def __init__(self, provider, _parent):
+    def __init__(self, provider, _parent, *, disable_transitions: bool = False):
         self.opened_with.append(provider)
 
     def exec(self):

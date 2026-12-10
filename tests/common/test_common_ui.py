@@ -25,6 +25,37 @@ def app():
     yield instance
 
 
+def test_model_configuration_shows_only_the_dialog_window(app, monkeypatch, tmp_path):
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QWidget
+
+    from core.common import api_settings
+    from core.gui.model_config_dialog import ModelConfigDialog
+
+    monkeypatch.setattr(api_settings, "settings_file", lambda: tmp_path / "llm_settings.json")
+    shown = []
+
+    class WindowShows(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Show and isinstance(watched, QWidget) and watched.isWindow():
+                shown.append(watched)
+            return False
+
+    observer = WindowShows()
+    dialog = None
+    app.installEventFilter(observer)
+    try:
+        dialog = ModelConfigDialog("hosted-llm", disable_transitions=True)
+        dialog.show()
+        assert shown == [dialog]
+        assert dialog.rename_button.isVisible()
+        assert dialog.delete_button.isVisible()
+    finally:
+        app.removeEventFilter(observer)
+        if dialog is not None:
+            dialog.close()
+
+
 def test_model_configuration_read_failure_keeps_controls_disabled_and_shows_type(app, monkeypatch, caplog, tmp_path):
     from unittest.mock import Mock
     from core.common import api_settings

@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -80,7 +80,7 @@ NAMED_HINT = ("服务商下拉框最后一项可添加 OpenAI 兼容的第三方
 
 class ModelConfigDialog(QDialog):
     def __init__(self, provider: str = DEFAULT_API_MODEL, parent: QWidget | None = None,
-                 *, profile: ServiceProfile = GENERATION) -> None:
+                 *, profile: ServiceProfile = GENERATION, disable_transitions: bool = False) -> None:
         super().__init__(parent)
         self.profile = profile
         title = profile.title
@@ -129,8 +129,9 @@ class ModelConfigDialog(QDialog):
             button.setAutoDefault(False)
             button.setToolTip(tip)
             button.clicked.connect(slot)
-            button.setVisible(self._named_mode())
             provider_layout.addWidget(button)
+            # A parentless button can show as a separate window on Windows.
+            button.setHidden(not self._named_mode())
         self.url_edit = QLineEdit()
         self.url_edit.setClearButtonEnabled(True)
         self.key_edit = QLineEdit()
@@ -226,6 +227,19 @@ class ModelConfigDialog(QDialog):
         for edit in (self.url_edit, self.key_edit):
             edit.textChanged.connect(self._clear_models)
         self._switch_provider()
+
+        if disable_transitions and QGuiApplication.platformName() == "windows":
+            self._disable_windows_transitions()
+
+    def _disable_windows_transitions(self) -> None:
+        from ctypes import WinDLL, byref, sizeof, wintypes
+
+        # Set the DWM attribute before exec() shows the window so that its first frame is opaque.
+        DWMWA_TRANSITIONS_FORCEDISABLED = 3
+        disabled = wintypes.BOOL(True)
+        set_window_attribute = WinDLL("dwmapi").DwmSetWindowAttribute
+        set_window_attribute.argtypes = (wintypes.HWND, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD)
+        set_window_attribute(self.winId(), DWMWA_TRANSITIONS_FORCEDISABLED, byref(disabled), sizeof(disabled))
 
     def selected_provider(self) -> str:
         key = self.provider_combo.currentData()
