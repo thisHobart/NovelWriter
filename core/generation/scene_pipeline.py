@@ -116,6 +116,8 @@ def show_error(title: str, message: str, *args, **kwargs) -> None:
 #: 短篇的场景数上下限，定义和理由见 planning_prompt；这里保留名字，旧代码照旧能引用。
 __all__ = ["ScenePipeline", "SHORT_STORY_MIN_SCENES", "SHORT_STORY_MAX_SCENES"]
 
+SCENE_PLAN_SAVED_PREFIX = "已保存场景规划"
+
 
 class ScenePipeline:
     planning_retry_limit = 2
@@ -228,14 +230,12 @@ class ScenePipeline:
         output_dir,
         selected_model,
         require_complete_sequence,
+        decision_cache=None,
     ):
-        """Check one draft and report **every** defect it can, not just the first.
+        """Check a draft and group defects that can be judged at the same step.
 
-        Returns ``(result, defects)``; ``result`` is the accepted triple when the
-        draft is clean. Schema errors stop the pass because the later checks need
-        a normalised contract, but a contract defect and a world-building
-        conflict are independent — reporting them one release at a time wastes a
-        retry per defect and lets the model reintroduce what it just fixed.
+        Skip semantic comparisons when the draft already needs local repairs.
+        Reference checks follow identity resolution because it can correct IDs.
         """
         try:
             scene_markdown, contract = extract_scene_plan_contract(response, chapter_number)
@@ -243,7 +243,35 @@ class ScenePipeline:
             return None, [exc]
 
         project_dir = output_dir or getattr(self.app, "output_dir", None)
-        defects = []
+        # 新规划必须写明每一场停在哪里。旧契约在其他入口照旧可读。
+        defects = [
+            PlanningContractError(
+                message, chapters=(chapter_number,), code="scene_boundary_missing"
+            )
+            for message in scene_boundary_defects(
+                contract, len(parse_scene_sections(scene_markdown))
+            )
+        ]
+        conflicts = find_scene_world_conflicts(scene_markdown, lore_content, story_params)
+        if conflicts:
+            defects.append(
+                PlanningContractError(
+                    "场景规划" + world_conflict_message(conflicts, story_params),
+                    chapters=(chapter_number,),
+                    code="world_conflict",
+                )
+            )
+
+        history = load_planning_contracts(project_dir) if project_dir else []
+        defects.extend(
+            PlanningContractError(
+                message, chapters=(chapter_number,), code="chapter_function_monotony"
+            )
+            for message in chapter_function_defects(contract, history, chapter_number)
+        )
+        if defects:
+            return None, defects
+
         if project_dir:
             resolution = resolve_contract_identities(
                 contract,
@@ -252,6 +280,7 @@ class ScenePipeline:
                 selected_model,
                 send_prompt,
                 profile=resolve_domain_profile(story_params),
+                decision_cache=decision_cache,
             )
             try:
                 contract = validate_planning_contract(
@@ -271,7 +300,7 @@ class ScenePipeline:
             defects.extend(
                 collect_history_defects(
                     contract,
-                    load_planning_contracts(project_dir),
+                    history,
                     chapter_number,
                     obligations=downstream_obligations(project_dir, chapter_number),
                 )
@@ -295,32 +324,11 @@ class ScenePipeline:
                 if issue.get("severity") == "error"
             )
 
-        # 每一场都要写明停在哪里：写第 N 场时，后面几场的边界列成不许碰的清单，
-        # 写的人靠这一句知道到哪为止。只查新生成的规划，旧契约照旧能用。
-        defects.extend(
-            PlanningContractError(
-                message, chapters=(chapter_number,), code="scene_boundary_missing"
-            )
-            for message in scene_boundary_defects(
-                contract, len(parse_scene_sections(scene_markdown))
-            )
-        )
-
         if require_complete_sequence:
             try:
                 validate_contract_sequence([contract], total_chapters=chapter_number)
             except PlanningContractError as exc:
                 defects.append(exc)
-
-        conflicts = find_scene_world_conflicts(scene_markdown, lore_content, story_params)
-        if conflicts:
-            defects.append(
-                PlanningContractError(
-                    "场景规划" + world_conflict_message(conflicts, story_params),
-                    chapters=(chapter_number,),
-                    code="world_conflict",
-                )
-            )
 
         if defects:
             return None, defects
@@ -388,6 +396,7 @@ class ScenePipeline:
             rejected_draft = ""
             previous_signature = None
             last_error = None
+            decision_cache = {}
 
             for attempt in range(self.planning_retry_limit + 1):
                 retry_prompt = prompt
@@ -406,6 +415,7 @@ class ScenePipeline:
                         output_dir,
                         selected_model,
                         require_complete_sequence,
+                        decision_cache,
                     )
                 if result is not None:
                     self._note_accepted_plan(chapter_number, result[1], output_dir, scene_range)
@@ -527,7 +537,7 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
 """
         prompt = base_prompt
         last_defects = []
-        for attempt in range(self.planning_retry_limit + 1):
+        for _ in range(self.planning_retry_limit + 1):
             response = send_prompt(prompt, model=selected_model)
             try:
                 payload = json.loads(
@@ -539,20 +549,22 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
                     ).strip()
                 )
             except (TypeError, ValueError):
-                payload = {}
-            block = payload.get(CONTINUITY_KEY, payload)
-            candidate = {**contract, CONTINUITY_KEY: block}
-            function = str(payload.get("chapter_function", "")).strip().lower()
-            if function:
-                candidate["chapter_function"] = function
-            last_defects = defects_of(candidate)
-            if not last_defects:
-                manager.save_contract(chapter_number, candidate, scene_markdown)
-                self.app.logger.info(
-                    "Backfilled the chapter %s hand-off without rewriting its plan",
-                    chapter_number,
-                )
-                return True
+                payload = None
+            if isinstance(payload, dict):
+                candidate = {**contract, CONTINUITY_KEY: payload.get(CONTINUITY_KEY, payload)}
+                function = str(payload.get("chapter_function", "")).strip().lower()
+                if function:
+                    candidate["chapter_function"] = function
+                last_defects = defects_of(candidate)
+                if not last_defects:
+                    manager.save_contract(chapter_number, candidate, scene_markdown)
+                    self.app.logger.info(
+                        "Backfilled the chapter %s hand-off without rewriting its plan",
+                        chapter_number,
+                    )
+                    return True
+            else:
+                last_defects = ["章节衔接必须返回一个合法的 JSON 对象"]
             prompt = base_prompt + "\n上一次的回答不合格：\n" + "\n".join(
                 f"- {item}" for item in last_defects
             )
@@ -1098,6 +1110,7 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
         chapter_outlines = book_outlines(
             output_dir, selected_structure_name, sections_to_process, chapter_outlines_dir
         )
+        total_chapters = len(chapter_outlines)
 
         # 章号以章节大纲写明的为准。此前这里用的是「按出现顺序累加」的计数器，
         # 任何被跳过的部分都会让后续所有章号整体前移，规划内容和文件名随之错位。
@@ -1193,6 +1206,11 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
                     )
                     continue
                 
+                ready = len(generated_chapters) + len(skipped_chapters)
+                ui.progress(
+                    f"正在规划第 {current_chapter_for_prompt} 章场景（已就绪 {ready}/{total_chapters}）",
+                    0.45 + 0.50 * ready / max(total_chapters, ready, 1),
+                )
                 prompt = scene_plan_prompt(
                     genre_label=genre_label,
                     chapter_number=current_chapter_for_prompt,
@@ -1258,6 +1276,11 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
                     contract=contract,
                 )
                 generated_chapters.append(current_chapter_for_prompt)
+                ready += 1
+                ui.progress(
+                    f"{SCENE_PLAN_SAVED_PREFIX} · 第 {current_chapter_for_prompt} 章（已就绪 {ready}/{total_chapters}）",
+                    0.45 + 0.50 * ready / max(total_chapters, ready),
+                )
                 self.app.logger.info(f"Scene plan for Chapter {current_chapter_for_prompt} saved to {output_scene_plan_filepath}")
 
         if failed_chapters:
@@ -1282,6 +1305,7 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
                 + detail,
             )
         else:
+            ui.progress("正在检查跨章场景契约", 0.97)
             with capture_draft(output_dir, "scenes", "sequence", "跨章场景检查"):
                 self._validate_sequence_with_retries(
                     output_dir,

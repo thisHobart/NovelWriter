@@ -13,7 +13,7 @@ from agents.writing.chapter_writing_agent import ChapterWritingAgent, QualityThr
 from core.common import api_probe, api_providers, api_settings
 from core.generation import ai_helper, helper_fns
 from core.generation.design_contract import DesignContractError
-from core.generation.lore_run import readable_json
+from core.generation.lore_run import load_receipt, readable_json, recover_interrupted, save_receipt
 from core.generation.parameter_compliance import ComplianceReview, ComplianceServiceError
 from core.generation.stage_context import make_context
 
@@ -66,6 +66,36 @@ def test_contract_failure_still_repairs_without_losing_readable_content(tmp_path
     assert "first candidate" in send.call_args.args[0]
     assert "missing field" in send.call_args.args[0]
     assert review.receipt["status"] == "complete"
+
+
+def test_recovery_preserves_the_reason_for_an_incomplete_review(tmp_path):
+    checks = [{"parameter_key": "genre", "status": "pass", "expected": "", "actual": "", "evidence": "", "reason": ""}]
+    review = make_review(tmp_path, Mock(side_effect=["candidate", json.dumps({"status": "fail", "checks": checks})]))
+    review.parameters = {"genre": "mystery"}
+
+    assert review.run("generate", review, lambda raw: raw) == "candidate"
+    assert review.receipt["status"] == "unchecked"
+    recover_interrupted(tmp_path)
+
+    record = load_receipt(tmp_path, review.identity)
+    assert record["status"] == "unchecked"
+    assert record["exit_reason"] == "check_unavailable"
+    assert record["issues"] == ["总检查状态与逐项结论不一致"]
+    assert record["candidate"] == "candidate"
+
+
+@pytest.mark.parametrize("status", ["running", "complete"])
+def test_recovery_marks_a_truly_unfinished_result_as_interrupted(tmp_path, status):
+    review = make_review(tmp_path, Mock())
+    review.receipt.update(candidate="已返回的草稿", status=status)
+    save_receipt(tmp_path, review.receipt)
+
+    recover_interrupted(tmp_path)
+
+    record = load_receipt(tmp_path, review.identity)
+    assert record["status"] == "draft"
+    assert record["exit_reason"] == "interrupted"
+    assert record["candidate"] == "已返回的草稿"
 
 
 @pytest.mark.parametrize("invalid_report", [

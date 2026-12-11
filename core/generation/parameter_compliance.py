@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from core.generation.design_contract import DesignContractError
 from core.common.cancellation import GenerationCancelled
+from core.generation.errors import DEEPSEEK_BALANCE_DETAIL, DEEPSEEK_BALANCE_REASON, is_deepseek_balance_error
 from core.generation.parameters import creation_parameters, parameter_label, record_run, requirements_block
 from core.generation.lore_run import (
     product_key, save_receipt, source_fingerprint, LABELS,
@@ -166,7 +167,10 @@ class ComplianceReview:
         except Exception as exc:
             # 此处只维护运行状态，不把执行失败转换成可用候选。
             try:
-                self.finish("failed", "execution_error", [str(exc)])
+                if is_deepseek_balance_error(exc):
+                    self.finish("failed", DEEPSEEK_BALANCE_REASON, [DEEPSEEK_BALANCE_DETAIL])
+                else:
+                    self.finish("failed", "execution_error", [str(exc)])
             except OSError as storage_error:
                 exc.add_note(f"保存失败状态时另遇 {type(storage_error).__name__}: {storage_error}")
             raise

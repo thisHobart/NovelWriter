@@ -11,10 +11,12 @@ from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
 from core.generation.domain_profiles import GENERAL, DomainProfile, get_domain_profile
+from core.generation.helper_fns import parse_scene_sections
 from core.generation.story_ledger import (
     CHARACTER_ATTRIBUTE_KEY,
     RevisionConflictError,
     StoryLedgerManager,
+    fact_text_matches,
     source_hash,
 )
 
@@ -28,6 +30,27 @@ TIME_PATTERN = re.compile(
     r"(?:[零〇一二三四五六七八九十百两\d]{1,4}分)?"
 )
 _CN_DIGITS = "零〇一二三四五六七八九十百千万两"
+_EVIDENCE_FIELD = r"(?:日期|钟点|时刻|时间|编号|金额)"
+_EVIDENCE_LABEL = rf"(?:补签|登记)?{_EVIDENCE_FIELD}"
+_EVIDENCE_BLANK = re.compile(
+    rf"(?P<field>{_EVIDENCE_LABEL})[：: \t]*(?:[—–_＿]{{2,}}|待填|待补)"
+    r"(?=[ \t]*[，,。；;、”」』）)\n]|[ \t]*$)"
+)
+_EVIDENCE_CONFIRMED = re.compile(
+    rf"(?:确认|核实|查明|看清)(?:了|过)?(?:具体|相应|该)?"
+    rf"(?P<fields>{_EVIDENCE_LABEL}(?:(?:和|与|及|、){_EVIDENCE_LABEL})*)"
+)
+_EVIDENCE_UNCERTAIN = re.compile(r"(?:未|没|没有|并未|尚未|没能|不能|无法|未能|难以|不敢)$")
+_CLOCK_DEVICE = r"(?P<device>电钟|挂钟|墙钟|座钟|台钟|旧钟|时钟|怀表|手表)"
+_CLOCK_OFFSET = rf"(?<![调拨校])(?P<direction>快|慢)(?P<amount>[{_CN_DIGITS}\d]+)(?P<unit>分钟|秒)"
+_CLOCK_CALIBRATION = (
+    re.compile(
+        _CLOCK_DEVICE
+        + r"(?:\s*(?:走时|走得)?\s*|[^。！？；\n]{0,35}?(?:校过|比标准时间|比实际时间)\s*)"
+        + _CLOCK_OFFSET
+    ),
+    re.compile(_CLOCK_OFFSET + r"\s*的\s*" + _CLOCK_DEVICE),
+)
 # 中文小说里的数量绝大多数写作「三十四年」而不是「34年」，只匹配阿拉伯数字会
 # 让 numeric_expressions 对中文正文近乎空转。
 NUMBER_PATTERN = re.compile(
@@ -411,8 +434,71 @@ class DefaultChapterDeltaExtractor:
         )
 
 
+def _clock_calibrations(text: str) -> Dict[str, set[int]]:
+    readings: Dict[str, set[int]] = {}
+    for pattern in _CLOCK_CALIBRATION:
+        for match in pattern.finditer(text):
+            amount = parse_cn_number(match["amount"])
+            if amount is None:
+                continue
+            seconds = amount * (60 if match["unit"] == "分钟" else 1)
+            readings.setdefault(match["device"], set()).add(
+                seconds if match["direction"] == "快" else -seconds
+            )
+    return readings
+
+
 class ArtifactValidator:
     """Cheap deterministic checks that must pass before Canon comparison."""
+
+    @staticmethod
+    def _check_confirmed_evidence(issues: List[ValidationIssue], content: str) -> None:
+        for blank in _EVIDENCE_BLANK.finditer(content):
+            context = content[max(0, blank.start() - 160):blank.start()].rsplit("\n\n---\n\n", 1)[-1]
+            field = blank["field"][-2:]
+            confirmations = [
+                match for match in _EVIDENCE_CONFIRMED.finditer(context)
+                if field in match["fields"]
+            ]
+            if not confirmations or _EVIDENCE_UNCERTAIN.search(context[:confirmations[-1].start()]):
+                continue
+            quote = blank.group()
+            issues.append(ValidationIssue(
+                "confirmed_evidence_placeholder",
+                f"正文已写人物确认了证据，但「{quote}」仍缺具体值。"
+                "写出契约允许公开的实际值，或明确原件无法辨读并修改已确认的叙述。",
+                repair_target="prose",
+                details={"quote": quote},
+            ))
+
+    @staticmethod
+    def _check_planned_clock_calibrations(
+        issues: List[ValidationIssue], content: str, plan_content: str
+    ) -> None:
+        plans = parse_scene_sections(plan_content)
+        scenes = content.split("\n\n---\n\n")
+        if len(plans) != len(scenes):
+            return
+        for number, (plan, prose) in enumerate(zip(plans, scenes), start=1):
+            expected = _clock_calibrations(plan)
+            actual = _clock_calibrations(prose)
+            # 多只钟或同一只钟有多个读数时，不能仅凭钟名判断指的是哪次校时。
+            if len(expected) != 1 or expected.keys() != actual.keys():
+                continue
+            device, expected_offsets = next(iter(expected.items()))
+            actual_offsets = actual[device]
+            if len(expected_offsets) != 1 or len(actual_offsets) != 1 or actual_offsets == expected_offsets:
+                continue
+            planned = next(iter(expected_offsets))
+            written = next(iter(actual_offsets))
+            issues.append(ValidationIssue(
+                "clock_calibration_mismatch",
+                f"第 {number} 场的{device}校时偏差与规划冲突（正数为快，负数为慢）。"
+                f"规划为 {planned:+d} 秒，正文为 {written:+d} 秒。请按规划修正。",
+                repair_target="prose",
+                details={"scene_number": number, "device": device,
+                         "planned_seconds": planned, "written_seconds": written},
+            ))
 
     @staticmethod
     def _check_declared_times_against_prose(
@@ -510,6 +596,8 @@ class ArtifactValidator:
         final_content: str,
         expected_content_hash: str,
         contract: Dict[str, Any],
+        *,
+        plan_content: str = "",
     ) -> ValidationReport:
         issues: List[ValidationIssue] = []
         if not final_content.strip():
@@ -548,6 +636,9 @@ class ArtifactValidator:
         if delta.base_revision < 0:
             issues.append(ValidationIssue("invalid_base_revision", "base_revision 不能小于零"))
 
+        self._check_confirmed_evidence(issues, final_content)
+        if plan_content:
+            self._check_planned_clock_calibrations(issues, final_content, plan_content)
         self._check_declared_times_against_prose(issues, delta)
         self._check_declared_numbers_against_prose(issues, delta)
 
@@ -887,6 +978,8 @@ class CanonConsistencyGate:
                 new_value = proposed.get(field_name)
                 if old_value in (None, "") or new_value in (None, ""):
                     continue
+                if record_type == "fact" and fact_text_matches(old_value, new_value):
+                    continue
                 if not values_conflict(old_value, new_value):
                     continue
                 issues.append(
@@ -955,6 +1048,8 @@ class ChapterAcceptanceService:
         chapter_review: Dict[str, Any],
         base_revision: int,
         chapter_path: str,
+        *,
+        plan_content: str = "",
     ) -> ChapterAcceptanceResult:
         if not chapter_path or not os.path.isfile(chapter_path):
             report = ValidationReport(
@@ -1002,6 +1097,7 @@ class ChapterAcceptanceService:
             final_content,
             source_hash(reviewed_content),
             contract,
+            plan_content=plan_content,
         )
         artifact_report_path = self.ledger.save_review(
             chapter_number,

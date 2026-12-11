@@ -11,6 +11,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 import hashlib
 import json
 import os
@@ -18,14 +19,21 @@ import re
 import tempfile
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from core.common.cancellation import GenerationCancelled
 from core.generation.chapter_acceptance import values_conflict
 from core.generation.domain_profiles import GENERAL, DomainProfile
 from core.generation.planning_contract import load_planning_contracts
+from core.generation.story_ledger import fact_text_matches
 
 
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 SAME_THRESHOLD = 0.86
 VALID_RELATIONS = {"same", "related", "different", "uncertain"}
+IDENTITY_BATCH_SIZE = 8
+
+IdentityQuery = tuple[str, Dict[str, Any], List[Dict[str, Any]]]
+IdentityDecision = Dict[str, Any]
+IdentityLookup = Callable[[str, Dict[str, Any], List[Dict[str, Any]]], IdentityDecision]
 
 
 @dataclass
@@ -140,6 +148,8 @@ def _ask_model(
 只有 relation 为 same 时 matched_id 才能填写候选 ID；不要因为用词相近就判为 same。"""
     try:
         response = send_prompt_fn(prompt, model=model)
+    except GenerationCancelled:
+        raise
     except Exception as exc:
         return {
             "relation": "uncertain",
@@ -154,9 +164,60 @@ def _ask_model(
         )
         try:
             payload = _parse_json_object(send_prompt_fn(format_prompt, model=model))
+        except GenerationCancelled:
+            raise
         except Exception:
             payload = None
     return _normalise_decision(payload, {str(item["id"]) for item in candidates})
+
+
+def _batch_decisions(
+    queries: List[IdentityQuery], model: str, send_prompt_fn: Callable[..., str]
+) -> List[IdentityDecision]:
+    if len(queries) == 1:
+        return [_ask_model(*queries[0], model, send_prompt_fn)]
+
+    payload = [
+        {"query": index, "type": record_type, "record": record, "candidates": candidates}
+        for index, (record_type, record, candidates) in enumerate(queries, 1)
+    ]
+    prompt = f"""你只负责判断小说规划记录的语义身份，不创作或改写故事。
+下面的问题相互独立。每一题只比较自己的新记录与候选，不能引用其他题的候选。
+
+{json.dumps(payload, ensure_ascii=False, indent=2)}
+
+same 表示同一个需持续追踪的对象，即使措辞不同。related 表示相关但对象不同。
+different 表示不同。uncertain 表示信息不足。不要因为用词相近就判为 same。
+只返回一个 JSON 对象，decisions 必须每题恰有一条结果，query 沿用题号：
+{{"decisions":[{{"query":1,"relation":"same|related|different|uncertain","similarity":0到1之间的小数,"matched_id":"该题候选ID或null","reason":"一句简短理由"}}]}}
+只有 relation 为 same 时 matched_id 才能填写候选 ID。"""
+    try:
+        response = _parse_json_object(send_prompt_fn(prompt, model=model))
+    except GenerationCancelled:
+        raise
+    except Exception as exc:
+        return [
+            {"relation": "uncertain", "similarity": 0.0, "matched_id": None,
+             "reason": f"语义判断调用失败：{exc}"}
+            for _ in queries
+        ]
+    entries = (response or {}).get("decisions")
+    by_number: dict[str, list[dict]] = {}
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict) and str(entry.get("relation")) in VALID_RELATIONS:
+                by_number.setdefault(str(entry.get("query")), []).append(entry)
+
+    results = []
+    for index, query in enumerate(queries, 1):
+        matches = by_number.get(str(index), [])
+        if len(matches) == 1:
+            decision = _normalise_decision(matches[0], {str(item["id"]) for item in query[2]})
+            if decision["relation"] == matches[0]["relation"]:
+                results.append(decision)
+                continue
+        results.append(_ask_model(*query, model, send_prompt_fn))
+    return results
 
 
 def _audit(output_dir: str, chapter: int, decisions: List[Dict[str, Any]]) -> None:
@@ -268,8 +329,7 @@ def _resolve_domain_fields(
     resolved: Dict[str, Any],
     prior: List[Dict[str, Any]],
     chapter_number: int,
-    model: str,
-    send_prompt_fn: Callable[..., str],
+    lookup: IdentityLookup,
     profile: DomainProfile,
     decisions: List[Dict[str, Any]],
 ) -> None:
@@ -309,9 +369,7 @@ def _resolve_domain_fields(
             if matched is None or identity_changed:
                 candidates = _limited_candidates(record, records)
                 if candidates:
-                    decision = _ask_model(
-                        f"领域记录 {spec.name}", record, candidates, model, send_prompt_fn
-                    )
+                    decision = lookup(f"领域记录 {spec.name}", record, candidates)
                     if (
                         decision["relation"] == "same"
                         and decision["similarity"] >= SAME_THRESHOLD
@@ -383,8 +441,7 @@ def resolve_domain_identities(
         resolved,
         prior,
         chapter_number,
-        model,
-        send_prompt_fn,
+        partial(_ask_model, model=model, send_prompt_fn=send_prompt_fn),
         profile or GENERAL,
         decisions,
     )
@@ -399,10 +456,66 @@ def resolve_contract_identities(
     model: str,
     send_prompt_fn: Callable[..., str],
     profile: Optional[DomainProfile] = None,
+    *,
+    decision_cache: dict[str, IdentityDecision] | None = None,
 ) -> SemanticResolution:
     """Return a copy whose references use prior canonical IDs when safe."""
-    resolved = deepcopy(contract)
     all_contracts = load_planning_contracts(output_dir)
+    cache = decision_cache if decision_cache is not None else {}
+    pending: dict[str, IdentityQuery] | None = {}
+    answers: dict[str, IdentityDecision] = {}
+
+    def lookup(record_type, record, candidates):
+        candidate_view = [
+            {key: value for key, value in item.items() if not str(key).startswith("_")}
+            for item in candidates
+        ]
+        query = (record_type, record, candidate_view)
+        key = json.dumps(query, ensure_ascii=False, sort_keys=True)
+        if key in cache:
+            return cache[key]
+        if key in answers:
+            return answers[key]
+        if pending is not None:
+            pending.setdefault(key, deepcopy(query))
+            return _normalise_decision(None, set())
+        # A comparison whose inputs depend on an earlier answer was not ready
+        # to batch. Resolve it once using the same validation as a single query.
+        answer = _ask_model(*query, model, send_prompt_fn)
+        answers[key] = answer
+        if answer["relation"] != "uncertain":
+            cache[key] = answer
+        return answer
+
+    def resolve(lookup):
+        return _resolve_contract(contract, all_contracts, chapter_number, profile or GENERAL, lookup)
+
+    # Gather independent comparisons before mutating the final contract. The
+    # first pass runs the same local identity rules, so direct matches need no query.
+    resolution = resolve(lookup)
+    if pending:
+        requested = list(pending.items())
+        for start in range(0, len(requested), IDENTITY_BATCH_SIZE):
+            batch = requested[start : start + IDENTITY_BATCH_SIZE]
+            results = _batch_decisions([query for _, query in batch], model, send_prompt_fn)
+            for (key, _), result in zip(batch, results):
+                answers[key] = result
+                if result["relation"] != "uncertain":
+                    cache[key] = result
+        pending = None
+        resolution = resolve(lookup)
+    _audit(output_dir, chapter_number, resolution.decisions)
+    return resolution
+
+
+def _resolve_contract(
+    contract: Dict[str, Any],
+    all_contracts: List[Dict[str, Any]],
+    chapter_number: int,
+    profile: DomainProfile,
+    lookup: IdentityLookup,
+) -> SemanticResolution:
+    resolved = deepcopy(contract)
     prior = [
         item for item in all_contracts
         if int(item.get("chapter", 0)) < int(chapter_number)
@@ -419,8 +532,6 @@ def resolve_contract_identities(
     }
     decisions: List[Dict[str, Any]] = []
     warnings: List[str] = []
-    profile = profile or GENERAL
-
     facts = _prior_records(prior, "facts_added")
     facts_by_id = {str(item.get("id")): item for item in facts}
     used_fact_ids = set(facts_by_id) | {
@@ -438,10 +549,10 @@ def resolve_contract_identities(
             if (
                 matched is not None
                 and field_name == "facts_added"
-                and not _same_text(record.get("fact"), matched.get("fact"))
+                and not fact_text_matches(record.get("fact"), matched.get("fact"))
             ):
                 candidates = _limited_candidates(record, facts)
-                decision = _ask_model("事实", record, candidates, model, send_prompt_fn)
+                decision = lookup("事实", record, candidates)
                 if not (
                     decision["relation"] == "same"
                     and decision["similarity"] >= SAME_THRESHOLD
@@ -450,12 +561,15 @@ def resolve_contract_identities(
                     matched = None
             elif matched is None and facts:
                 candidates = _limited_candidates(record, facts)
-                decision = _ask_model("事实", record, candidates, model, send_prompt_fn)
+                decision = lookup("事实", record, candidates)
                 if decision["relation"] == "same" and decision["similarity"] >= SAME_THRESHOLD:
                     matched = facts_by_id.get(str(decision["matched_id"]))
             if matched is not None:
-                if field_name == "facts_added" and values_conflict(
-                    matched.get("value"), record.get("value")
+                old_value, new_value = matched.get("value"), record.get("value")
+                if (
+                    field_name == "facts_added"
+                    and not fact_text_matches(old_value, new_value)
+                    and values_conflict(old_value, new_value)
                 ):
                     # 模型沿用同一个 id 时两侧 id 相同，只报 id 等于什么都没说；
                     # 真正需要人看到的是两个互相打架的取值。
@@ -465,6 +579,9 @@ def resolve_contract_identities(
                     )
                 else:
                     record["id"] = matched["id"]
+                    for key in ("fact", "value"):
+                        if key in record and key in matched and fact_text_matches(record[key], matched[key]):
+                            record[key] = matched[key]
                     if field_name == "facts_added":
                         resolved.setdefault("facts_confirmed", []).append(record)
                         decisions.append({
@@ -522,7 +639,7 @@ def resolve_contract_identities(
             # An LLM can accidentally reuse an old ID for a different but
             # related thread.  The ID collision itself is not semantic proof.
             candidates = _limited_candidates(record, open_threads)
-            decision = _ask_model("情节线索", record, candidates, model, send_prompt_fn)
+            decision = lookup("情节线索", record, candidates)
             if not (
                 decision["relation"] == "same"
                 and decision["similarity"] >= SAME_THRESHOLD
@@ -531,7 +648,7 @@ def resolve_contract_identities(
                 matched = None
         elif matched is None and open_threads:
             candidates = _limited_candidates(record, open_threads)
-            decision = _ask_model("情节线索", record, candidates, model, send_prompt_fn)
+            decision = lookup("情节线索", record, candidates)
             if decision["relation"] == "same" and decision["similarity"] >= SAME_THRESHOLD:
                 matched = threads_by_id.get(str(decision["matched_id"]))
         if matched is not None:
@@ -605,7 +722,7 @@ def resolve_contract_identities(
         decision = None
         if matched is not None and not _same_text(record.get("event"), matched.get("event")):
             candidates = _limited_candidates(record, events)
-            decision = _ask_model("时间线事件", record, candidates, model, send_prompt_fn)
+            decision = lookup("时间线事件", record, candidates)
             if not (
                 decision["relation"] == "same"
                 and decision["similarity"] >= SAME_THRESHOLD
@@ -614,7 +731,7 @@ def resolve_contract_identities(
                 matched = None
         elif matched is None and events:
             candidates = _limited_candidates(record, events)
-            decision = _ask_model("时间线事件", record, candidates, model, send_prompt_fn)
+            decision = lookup("时间线事件", record, candidates)
             if decision["relation"] == "same" and decision["similarity"] >= SAME_THRESHOLD:
                 matched = events_by_id.get(str(decision["matched_id"]))
         if matched is not None:
@@ -649,7 +766,7 @@ def resolve_contract_identities(
         decision: Optional[Dict[str, Any]] = None
         if matched is None and attributes:
             candidates = _limited_candidates(record, attributes)
-            decision = _ask_model("人物属性", record, candidates, model, send_prompt_fn)
+            decision = lookup("人物属性", record, candidates)
             if decision["relation"] == "same" and decision["similarity"] >= SAME_THRESHOLD:
                 matched = next(
                     (
@@ -704,11 +821,9 @@ def resolve_contract_identities(
         resolved,
         prior,
         chapter_number,
-        model,
-        send_prompt_fn,
+        lookup,
         profile,
         decisions,
     )
 
-    _audit(output_dir, chapter_number, decisions)
     return SemanticResolution(resolved, decisions, warnings)

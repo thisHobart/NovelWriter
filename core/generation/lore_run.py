@@ -147,7 +147,9 @@ def recover_interrupted(root):
     with repo.lock():
         repo._recover()
         for record in list_receipts(root):
-            if record["status"] == "running" or (record["status"] in {"complete", "needs_changes", "unchecked"} and record.get("disposition") == "draft"):
+            # A checked result is pending publication. Results left for the
+            # author after an incomplete or unsuccessful check are terminal.
+            if record["status"] == "running" or (record["status"] == "complete" and record.get("disposition") == "draft"):
                 record.update(status="draft", exit_reason="interrupted", disposition="draft",
                               issues=["上次生成未正常结束；已返回内容保留为草稿，当前有效设定未被草稿替换。"])
                 save_receipt(root, record)

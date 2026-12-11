@@ -5,6 +5,7 @@ from copy import deepcopy
 from contextvars import ContextVar
 from functools import wraps
 import json
+import os
 import hashlib
 from pathlib import Path
 from uuid import uuid4
@@ -24,6 +25,27 @@ _ACTIVE_RUN = ContextVar("novelwriter_parameter_run", default=None)
 
 class ParameterSnapshot(dict):
     """标记完整快照：后台不能再用磁盘参数补充或覆盖它。"""
+
+
+def load_stage_parameters(output_dir: str, *, overrides=None) -> dict:
+    """Load parameters.txt as both display keys and internal snake_case keys."""
+    candidates = (
+        os.path.join(output_dir, "system", "parameters.txt"),
+        os.path.join(output_dir, "parameters.txt"),
+    )
+    source = {}
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                if ":" not in line:
+                    continue
+                key, value = line.split(":", 1)
+                source[key.strip()] = value.strip()
+        break
+
+    return normalize_parameters(source, overrides) if source or overrides else {}
 
 
 def internal_parameters(source):

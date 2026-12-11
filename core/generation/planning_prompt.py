@@ -60,7 +60,7 @@ from core.generation.scene_material import (
     setting_records,
     setting_terms,
 )
-from core.generation.story_ledger import StoryLedgerManager
+from core.generation.story_ledger import StoryLedgerManager, source_hash
 from core.localization import zh_label
 from core.lore_localization import display_value
 
@@ -93,6 +93,7 @@ class PlanningPrompt(str):
     kept: Tuple[str, ...] = ()
     omitted: Tuple[str, ...] = ()
     characters: Tuple[str, ...] = ()
+    has_published_tail: bool = False
 
 
 def _prompt(blocks: Sequence[Block]) -> PlanningPrompt:
@@ -447,17 +448,27 @@ def continuity_context(output_dir: str, chapter_number: int) -> Dict[str, Any]:
         (item for item in prior if int(item["chapter"]) == chapter_number - 1), None
     )
     events = (previous or {}).get("timeline_events", []) or []
+    ledger = _suspense_ledger(output_dir)
+    accepted_hash = next((
+        entry.get("content_hash")
+        for entry in ledger.get("accepted_chapters", [])
+        if isinstance(entry, dict) and entry.get("chapter") == chapter_number - 1
+    ), None)
     tail = ""
-    for folder in ("story/content/chapters", "chapters"):
-        candidate = os.path.join(
-            output_dir, *folder.split("/"), f"chapter_{chapter_number - 1}.md"
-        )
-        if os.path.isfile(candidate):
+    if accepted_hash:
+        for folder in ("story/content/chapters", "chapters"):
+            candidate = os.path.join(
+                output_dir, *folder.split("/"), f"chapter_{chapter_number - 1}.md"
+            )
+            if not os.path.isfile(candidate):
+                continue
             try:
                 with open(candidate, "r", encoding="utf-8") as handle:
-                    tail = handle.read()[-2000:]
+                    content = handle.read()
             except (OSError, UnicodeError):
-                tail = ""
+                continue
+            if source_hash(content) == accepted_hash:
+                tail = content[-2000:]
             break
     # 「连着三章同一个功能」是硬规则，模型必须先知道前两章填了什么。
     recent_functions = {
@@ -492,15 +503,18 @@ def contract_instructions(
     )
     profile = resolve_domain_profile(story_params)
     domain_fields = {field.name: field.schema_hint for field in profile.contract_fields}
+    continuity = continuity_context(output_dir, chapter_number)
     blocks = contract_instruction_blocks(
         chapter_number,
         index,
         domain_fields=domain_fields,
         obligations=downstream_obligations(output_dir, chapter_number),
         narrative_context=narrative_context,
-        continuity_context=continuity_context(output_dir, chapter_number),
+        continuity_context=continuity,
     )
-    return _prompt(_stripped(blocks))
+    prompt = _prompt(_stripped(blocks))
+    prompt.has_published_tail = bool(continuity.get("previous_tail"))
+    return prompt
 
 
 class PlanningMaterial(str):
@@ -530,7 +544,7 @@ def planning_material(
     事件（按编号和本章大纲点到的名字挑）；8. 前后相邻两章的大纲（参考）；9. 世界观正文（参考）。
 
     1、2、3、6 篇幅再紧也带：前三块是本章必须照着写的，第 6 块是契约必须照抄的编号，
-    少了它新规划一定过不了检查。第 5、6 块取自契约格式说明里的同名几块（``contract_text``
+    少了它新规划一定过不了检查。第 5 块如含已发布正文，同样保留。\n    第 5、6 块取自契约格式说明里的同名几块（``contract_text``
     的 blocks）。作品没有设定文件时没有 2–4 块，世界观正文用 ``lore_content``。
     """
     chapter_number = int(chapter_number)
@@ -562,7 +576,10 @@ def planning_material(
     if factions:
         add("factions", "相关势力", "\n\n".join(card_text(card) for card in factions),
             "必须遵守", demote=False)
-    add("previous", "上一章结束时的状态", contract_parts.get("上一章结束时的状态"), "必须遵守")
+    add(
+        "previous", "上一章结束时的状态", contract_parts.get("上一章结束时的状态"),
+        "必须遵守", required=getattr(contract_text, "has_published_tail", False),
+    )
     threads = "\n\n".join(
         str(contract_parts.get(label) or "").strip()
         for label in ("仍未了结的悬念", "后续章节依赖本章")

@@ -15,6 +15,7 @@ from core.common.locks import project_lock
 
 from core.generation.domain_profiles import DomainProfile, get_domain_profile, resolve_domain_profile
 from core.generation.helper_fns import read_json
+from core.generation.parameters import load_stage_parameters
 from core.generation.prompt_context import normalize_story_parameters
 from core.generation.prompt_material import MaterialBlock, fit_blocks
 from core.config.story_options import act_for_file
@@ -118,10 +119,22 @@ def _record_key(
     return (str(record_id),) if record_id else None
 
 
+def canonical_fact_text(value: str) -> str:
+    """Ignore whitespace and a single terminal full stop for fact comparisons."""
+    return re.sub(r"(?<![.。])[.。]$", "", re.sub(r"\s+", "", value))
+
+
+def fact_text_matches(left: Any, right: Any) -> bool:
+    if isinstance(left, str) and isinstance(right, str):
+        return canonical_fact_text(left) == canonical_fact_text(right)
+    return left == right
+
+
 def _upsert_records(
     target: List[Dict[str, Any]],
     values: Iterable[Dict[str, Any]],
     key_fields: Tuple[str, ...] = (),
+    preserve_fact_text: bool = False,
 ) -> None:
     """Apply current-state records while leaving the immutable delta as history.
 
@@ -141,7 +154,13 @@ def _upsert_records(
             (item for item in target if _record_key(item, key_fields) == key), None
         )
         if existing:
-            existing.update(deepcopy(value))
+            updated = deepcopy(value)
+            if preserve_fact_text:
+                for field in ("fact", "value"):
+                    old_value, new_value = existing.get(field), updated.get(field)
+                    if isinstance(old_value, str) and fact_text_matches(old_value, new_value):
+                        updated[field] = old_value
+            existing.update(updated)
         else:
             target.append(deepcopy(value))
 
@@ -298,6 +317,8 @@ class StoryLedgerManager:
         os.makedirs(self.delta_dir, exist_ok=True)
         os.makedirs(self.conflict_dir, exist_ok=True)
         os.makedirs(self.review_dir, exist_ok=True)
+        if parameters is None and not os.path.exists(self.case_bible_path):
+            parameters = load_stage_parameters(self.output_dir)
         params = normalize_story_parameters(parameters)
         profile = resolve_domain_profile(params)
         now = datetime.now().isoformat()
@@ -1199,6 +1220,7 @@ class StoryLedgerManager:
             _upsert_records(
                 ledger.setdefault("facts", []),
                 _stamp_touched(accepted_facts, chapter_number),
+                preserve_fact_text=True,
             )
             _upsert_records(
                 ledger.setdefault("timeline_events", []),

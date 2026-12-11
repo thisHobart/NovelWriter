@@ -134,6 +134,13 @@ def continuity_schema_block(chapter_number: int) -> str:
   }},"""
 
 
+def published_tail_text(chapter_number: int, tail: str) -> str:
+    return (
+        f"第 {chapter_number} 章已发布的结尾原文（上章摘要和本章承接以原文为准）。"
+        "沿用实际发生的动作、交谈方式、时间与可核对细节。\n" + tail[-2000:]
+    )
+
+
 def continuity_instructions(
     chapter_number: int,
     *,
@@ -213,10 +220,7 @@ def continuity_instructions(
             )
         )
     if previous_tail:
-        lines.append(
-            f"\n第 {chapter_number - 1} 章的结尾原文（只用来决定本章从哪里接起）：\n"
-            + previous_tail[-2000:]
-        )
+        lines.append("\n" + published_tail_text(chapter_number - 1, previous_tail))
     return "\n".join(lines)
 
 
@@ -530,7 +534,7 @@ def scene_one_continuity_rules(
     if picks_up:
         rules.append(
             f"本场开头必须直接承接上一章结尾的这件事：{picks_up}。"
-            "开篇前三段之内就要让读者认出它，不要另起炉灶。"
+            "开篇前三段之内就要让读者认出它。已发布的结尾原文决定具体发生了什么。"
         )
     if gap:
         rules.append(

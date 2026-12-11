@@ -125,14 +125,17 @@ class LorePipeline:
     def _repair_result(self, ui, identity):
         from core.generation.lore_run import current_content
         receipt = load_receipt(ui.output_dir, identity)
-        ui.extras["lore_repair"] = receipt
         receipt["current_content"] = current_content(ui.output_dir, receipt)
         operations = {"characters": self._generate_characters, "factions": self._generate_factions,
                       "world": self._generate_lore, "background": self._main_character_enhancement,
                       "titles": self._suggest_titles}
         if receipt["kind"] not in operations:
             raise ValueError("此记录没有可修复的设定对象")
-        operations[receipt["kind"]](ui)
+        ui.extras["lore_repair"] = receipt
+        try:
+            operations[receipt["kind"]](ui)
+        finally:
+            ui.extras.pop("lore_repair", None)
 
     def _generate_factions(self, ui):
         """势力卡由模型按故事前提直接用中文写，落盘前做确定性校验。
@@ -647,7 +650,7 @@ class LorePipeline:
             if ui.extras.get("lore_subject_name") and ui.extras["lore_subject_name"] != char_data_item.get("name"):
                 continue
             repair = ui.extras.get("lore_repair")
-            if repair and repair.get("subject", {}).get("name") != char_data_item.get("name"):
+            if repair and (repair.get("subject") or {}).get("name") != char_data_item.get("name"):
                 continue
             self.app.logger.info(f"--- Iteration {i} for main character enhancement ---") # ADDED: Iteration log
             self.app.logger.debug(f"Processing char_data_item (type: {type(char_data_item)}): {char_data_item}") # ADDED: Log current item and its type

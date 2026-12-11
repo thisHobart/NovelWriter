@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.generation.errors import DEEPSEEK_BALANCE_DETAIL
 from core.generation.lore_repository import (
     BODY,
     CHARACTERS,
@@ -52,7 +53,7 @@ from core.gui import theme
 from core.gui.pages.novel.inspector import StepButton
 from core.gui.pages.novel.generated_draft import version_tabs
 from core.gui.pages.novel.lore_editor import ROLE_LABELS, LoreEditor
-from core.gui.pages.novel.lore_results import GenerationDraftEditor, result_details, result_status
+from core.gui.pages.novel.lore_results import GenerationDraftEditor, balance_failure, result_details, result_status
 from core.gui.pages.novel.services import artifacts
 from core.gui.pages.novel.services.step_runner import action_work, step_work
 from core.gui.pages.novel.stage_base import StagePage
@@ -572,8 +573,11 @@ class LorePage(StagePage):
             card.setToolTip(result_details(receipt))
             if attention:
                 issues = receipt.get("issues", [])
-                problems = "\n".join(issues if receipt.get("exit_reason") == "execution_error"
-                                     else (display_message(issue) for issue in issues))
+                if balance_failure(receipt):
+                    problems = DEEPSEEK_BALANCE_DETAIL
+                else:
+                    problems = "\n".join(issues if receipt.get("exit_reason") == "execution_error"
+                                         else (display_message(issue) for issue in issues))
                 if receipt.get("status") == "failed":
                     if (receipt.get("candidate") or "").strip():
                         message = "已保留本次返回的原文，可打开「编辑原文」查看。"
@@ -652,10 +656,12 @@ class LorePage(StagePage):
         row = QHBoxLayout()
         identity = receipt["id"]
         then_continue = self._then_continue(receipt)
-        repair = secondary_button("再修一次并继续生成" if then_continue else "让 AI 再修一次")
-        repair.setToolTip(self._repair_tip(receipt, self._step_calls(artifacts.characters(self.output_dir))))
-        repair.clicked.connect(lambda checked=False: self._repair_generation_result(identity, then_continue))
-        buttons = [repair]
+        buttons = []
+        if not balance_failure(receipt):
+            repair = secondary_button("再修一次并继续生成" if then_continue else "让 AI 再修一次")
+            repair.setToolTip(self._repair_tip(receipt, self._step_calls(artifacts.characters(self.output_dir))))
+            repair.clicked.connect(lambda checked=False: self._repair_generation_result(identity, then_continue))
+            buttons.append(repair)
         if self._can_use_as_is(receipt):
             use = secondary_button("就用现在的，继续生成")
             use.setToolTip(self._use_as_is_tip(receipt, self._step_calls(artifacts.characters(self.output_dir))))
@@ -774,9 +780,12 @@ class LorePage(StagePage):
             side = None
             if len(attention) == 1:
                 receipt = attention[0]
-                label = "再修一次并继续生成" if stopped else "让 AI 再修一次"
-                primary = (label, lambda: self._repair_generation_result(receipt["id"], stopped, self.generate_button),
-                           self._repair_tip(receipt, calls))
+                if balance_failure(receipt):
+                    primary = ("查看 AI 生成稿", lambda: self._open_tab("AI 生成稿"), DEEPSEEK_BALANCE_DETAIL)
+                else:
+                    label = "再修一次并继续生成" if stopped else "让 AI 再修一次"
+                    primary = (label, lambda: self._repair_generation_result(receipt["id"], stopped, self.generate_button),
+                               self._repair_tip(receipt, calls))
                 if stopped:
                     text = f"整段生成停在{self._result_title(receipt)}：{result_status(receipt).replace('：', '，', 1)}。"
                 if self._can_use_as_is(receipt):

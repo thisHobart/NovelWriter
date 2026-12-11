@@ -43,6 +43,44 @@ def test_stage_pages_construct_and_refresh(app, page_class, tmp_path):
     assert page.header is not None
 
 
+def test_scene_checkpoint_refreshes_scene_list_and_rail_during_generation(app, tmp_path, monkeypatch):
+    from core.generation.scene_pipeline import SCENE_PLAN_SAVED_PREFIX
+    from core.generation.story_ledger import StoryLedgerManager
+
+    for relative, content in {
+        "story/lore/generated_lore.md": "雾港",
+        "story/structure/6-act_structure_beginning.md": "沈宁收到信。",
+        "story/planning/chapter_outlines/chapter_outlines_6-act_structure_beginning.md":
+            "### 第 1 章：钥匙\n### 第 2 章：信",
+    }.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    window = MainWindow()
+    novel = window.novel
+    novel.parameters_page.output_dir_edit.setText(str(tmp_path))
+    novel.parameters_page.output_dir_edit.editingFinished.emit()
+    novel._navigate("scenes")
+    assert novel.rail.rows["scenes"]._state.state == "idle"
+
+    page = novel.scene_page
+    page.primary.setEnabled(False)
+    page.primary.setText("正在规划场景…")
+    monkeypatch.setattr(type(novel.runner), "busy", property(lambda runner: True))
+    plan = tmp_path / "story/planning/detailed_scene_plans/scenes_6-act_structure_beginning_ch1.md"
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    markdown = "### 场景 1：码头\n沈宁接过一封信。"
+    plan.write_text(markdown, encoding="utf-8")
+    StoryLedgerManager(str(tmp_path)).save_contract(1, {"origin": "scene_planning"}, markdown)
+    novel._on_task_progress(f"{SCENE_PLAN_SAVED_PREFIX} · 第 1 章（已就绪 1/2）", 0.70)
+
+    assert "逐章场景规划 1 份" in page.outputs_hint.text()
+    assert novel.rail.rows["scenes"]._state.state == "partial"
+    assert not page.primary.isEnabled()
+    assert page.primary.text() == "正在规划场景…"
+
+
 def test_chapter_list_keeps_a_fallback_alongside_the_official_version(app, tmp_path):
     from core.generation import pending_review
 
@@ -533,6 +571,76 @@ def test_failed_lore_result_explains_failure_and_opens_any_retained_candidate(ap
         assert _card_title(card) == "势力 · 没有取得内容"
         assert _buttons(card) == ["让 AI 再修一次"]
         assert any("没有可显示的原文" in label.text() for label in card.findChildren(QLabel))
+
+
+def test_workflow_explains_deepseek_balance_failure_and_restores_card_on_reopen(app, tmp_path, monkeypatch):
+    import httpx
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    from core.common import api_providers
+    from core.generation.lore_run import list_receipts
+
+    requests = []
+    sdk_client = api_providers.OpenAI
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(402, json={"error": {"message": "Insufficient Balance"}})
+
+    def make_client(**options):
+        return sdk_client(http_client=httpx.Client(transport=httpx.MockTransport(respond)), **options)
+
+    config = api_providers.APIConfig("deepseek", "https://api.deepseek.com/v1", "deepseek-flash", "test-key")
+    monkeypatch.setattr(api_providers, "OpenAI", make_client)
+    monkeypatch.setattr(api_providers, "get_config", lambda provider: config)
+    window = MainWindow()
+    novel = window.novel
+    novel.parameters_page.output_dir_edit.setText(str(tmp_path))
+    novel.parameters_page.title_edit.setText("雾港的第七码")
+    novel.parameters_page.genre_combo.setEditText("推理悬疑")
+    novel._restore_model("deepseek")
+    assert novel.parameters_page.save()
+
+    loop = QEventLoop()
+    novel.runner.task_finished.connect(loop.quit)
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    novel.workflow_page.cards["lore"]._run.click()
+    timer.start(5000)
+    loop.exec()
+    assert not novel.runner.busy
+    assert len(requests) == 1
+    assert any(label.text() == "DeepSeek 账户余额不足" for label in novel.status.findChildren(QLabel))
+    assert "恢复账户余额" in novel.status._context.text()
+    receipt, = list_receipts(tmp_path)
+    assert receipt["exit_reason"] == "deepseek_insufficient_balance"
+    assert receipt["status"] == "failed"
+    window.close()
+
+    reopened = MainWindow()
+    reopened.novel.parameters_page.output_dir_edit.setText(str(tmp_path))
+    reopened.novel.workflow_page.cards["lore"]._open.click()
+    card, = _result_cards(reopened.novel.lore_page)
+    assert _card_title(card) == "势力 · DeepSeek 账户余额不足"
+    assert any("恢复账户余额" in label.text() for label in card.findChildren(QLabel))
+    assert all("Insufficient Balance" not in label.text() for label in card.findChildren(QLabel))
+    assert _buttons(card) == []
+    reopened.close()
+
+
+def test_older_balance_receipt_keeps_its_candidate_without_a_content_repair_button(app, tmp_path):
+    _lore_project(tmp_path)
+    _result(tmp_path, "factions", "failed", "draft", candidate="已有草稿", exit_reason="execution_error",
+            issues=["Error code: 402 - {'error': {'message': 'Insufficient Balance'}}"])
+    page = LorePage()
+    page.set_output_dir(str(tmp_path))
+    card, = _result_cards(page)
+    assert _card_title(card) == "势力 · DeepSeek 账户余额不足"
+    assert any("恢复账户余额" in label.text() for label in card.findChildren(QLabel))
+    assert [view.toPlainText() for view in card.findChildren(QTextBrowser)] == ["已有草稿"]
+    assert _buttons(card) == ["编辑原文"]
+    assert page.generate_button.text() == "查看 AI 生成稿"
 
 
 def test_finished_result_cards_show_text_and_use_product_labels(app, tmp_path):

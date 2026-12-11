@@ -18,32 +18,11 @@ from core.generation.short_story_pipeline import ShortStoryPipeline, WritingRequ
 from core.generation.stage_context import ProgressReport, StageContext, make_context
 from core.generation.structure_pipeline import StructurePipeline
 from core.generation.lore_repository import tracked_generation
-from core.generation.parameters import ParameterSnapshot, normalize_parameters, record_run, audit_parameters, freeze_parameters
+from core.generation.parameters import ParameterSnapshot, load_stage_parameters, normalize_parameters, record_run, audit_parameters, freeze_parameters
 
 
 class StageGenerationError(RuntimeError):
     """A stage finished without producing its required durable artifacts."""
-
-
-def load_stage_parameters(output_dir: str, *, overrides=None) -> Dict[str, Any]:
-    """Load parameters.txt as both display keys and internal snake_case keys."""
-    candidates = (
-        os.path.join(output_dir, "system", "parameters.txt"),
-        os.path.join(output_dir, "parameters.txt"),
-    )
-    source: Dict[str, Any] = {}
-    for path in candidates:
-        if not os.path.isfile(path):
-            continue
-        with open(path, "r", encoding="utf-8") as handle:
-            for line in handle:
-                if ":" not in line:
-                    continue
-                key, value = line.split(":", 1)
-                source[key.strip()] = value.strip()
-        break
-
-    return normalize_parameters(source, overrides) if source or overrides else {}
 
 
 class _ParameterSource:
@@ -246,7 +225,9 @@ def _run_structure(context: StageContext, host: GenerationHost) -> Dict[str, Any
     return {"step": "structure", "generated_files": files}
 
 
-def seed_narrative_graph(output_dir: str) -> Dict[str, Any]:
+def seed_narrative_graph(
+    output_dir: str, parameters: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
     """把结构契约里已声明的悬念与真相登记为叙事图节点。
 
     生产代码此前从不往图里加节点，于是新项目的图永远是空的，而契约校验只要发现
@@ -265,11 +246,13 @@ def seed_narrative_graph(output_dir: str) -> Dict[str, Any]:
 
     logger = logging.getLogger("generation.scenes")
     try:
-        contract = StoryLedgerManager(output_dir).load_structure_contract()
+        ledger = StoryLedgerManager(output_dir)
+        contract = ledger.load_structure_contract()
         sections = (contract or {}).get("sections") or []
         if not sections:
             logger.info("没有结构契约，叙事图不播种（短篇本来就没有这一份）")
             return {"added": 0, "edges": 0}
+        ledger.initialize(parameters)
         result = NarrativeGraphManager(output_dir).seed_from_structure(
             sections, _section_last_chapters(output_dir)
         )
@@ -317,7 +300,7 @@ def _run_scenes(context: StageContext, host: GenerationHost) -> Dict[str, Any]:
         # 能不能从真实存在的节点里选 primary_thread——图是空的时候它只能自己编，
         # 编出来的 id 会让契约切到严格档，六条规则一起报错。
         context.progress("登记叙事图节点", 0.30)
-        seed_narrative_graph(context.output_dir)
+        seed_narrative_graph(context.output_dir, context.parameters)
         context.progress("逐章规划场景", 0.45)
         pipeline._plan_long_form_scenes(context)
         patterns = (

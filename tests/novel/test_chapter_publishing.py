@@ -7,7 +7,9 @@ import pytest
 from agents.review.domain_review_agent import DomainReview, DomainReviewAgent, DomainReviewError
 from agents.writing.chapter_writing_agent import ChapterWritingAgent
 from core.generation import pending_review
-from core.generation.chapter_acceptance import ChapterAcceptanceError, ValidationIssue, ValidationReport
+from core.generation.chapter_acceptance import (
+    ChapterAcceptanceError, ChapterAcceptanceService, ValidationIssue, ValidationReport,
+)
 from core.generation.chapter_generation_loop import ChapterGenerationLoop, ChapterLoopResult, QualityGateError
 from core.generation.helper_fns import publish_chapter_with_acceptance
 from core.generation.story_ledger import StoryLedgerManager, source_hash
@@ -62,6 +64,59 @@ def test_previous_chapter_tail_requires_matching_acceptance_hash(tmp_path):
 
 
 PLAN = "### 场景 1：码头\n他等一封信。\n\n### 场景 2：小屋\n她拆开信封。"
+
+
+@pytest.mark.parametrize("prose, issue_code", [
+    ("她确认了日期和钟点，才往本子上抄。\n\n“零四七·补，补签日期——，登记钟点——”",
+     "confirmed_evidence_placeholder"),
+    ("墙上那只电钟指着十点零七分，她早校过快两分钟的。", "clock_calibration_mismatch"),
+    ("她确认了日期和钟点，抄下三月五日二十一点。电钟比标准时间慢120秒。", None),
+    ("她无法确认日期，照原件抄下“补签日期——”。电钟比标准时间慢两分钟。", None),
+])
+def test_artifact_gate_checks_evidence_and_planned_clock_offsets(tmp_path, prose, issue_code):
+    ledger = StoryLedgerManager(str(tmp_path))
+    ledger.initialize()
+    service = ChapterAcceptanceService(ledger)
+    path = tmp_path / "chapter_1.md"
+    path.write_text(prose, encoding="utf-8")
+    plan = "### 场景 1：登记间\n墙上那只慢两分钟的电钟指着十点零七分。"
+
+    def accept():
+        return service.accept(1, prose, {"chapter": 1}, {"passed": True}, 0, str(path), plan_content=plan)
+
+    if issue_code:
+        with pytest.raises(ChapterAcceptanceError) as error:
+            accept()
+        assert {item.code for item in error.value.report.blocking_issues} == {issue_code}
+        assert ledger.current_revision() == 0
+    else:
+        accept()
+        assert ledger.current_revision() == 1
+
+
+def test_closed_quality_loop_repairs_evidence_before_publishing_without_reviews(tmp_path):
+    draft = "她确认了日期，才往本子上抄。\n\n“零四七·补，补签日期——”"
+    repaired = "她确认了日期，才往本子上抄。\n\n“零四七·补，补签日期三月五日。”"
+    reviewer = Mock(spec=DomainReviewAgent)
+    reviewer.deterministic_contract.return_value = {"chapter": 1}
+    reviewer.revise_for_acceptance.return_value = (2, repaired)
+    loop = ChapterGenerationLoop(str(tmp_path), "hosted-llm", reviewer=reviewer)
+    opening = "他在码头等到天黑，远处亮起一盏灯。"
+    result = loop.run(1, PLAN, {"quality_loop": "off"}, "", Mock(side_effect=[opening, draft]))
+    final_path = tmp_path / "story" / "content" / "chapters" / "chapter_1.md"
+
+    publish_chapter_with_acceptance(
+        str(tmp_path), 1, str(final_path), result.chapter_content,
+        lambda path: loop.accept_result(1, result, path),
+    )
+
+    assert final_path.read_text(encoding="utf-8") == opening + "\n\n---\n\n" + repaired
+    assert loop.ledger.current_revision() == 1
+    assert not loop.ledger.load_suspense_ledger()["unresolved_conflicts"]
+    reviewer.revise_for_acceptance.assert_called_once()
+    reviewer.review_plan.assert_not_called()
+    reviewer.review_scene.assert_not_called()
+    reviewer.review_chapter.assert_not_called()
 
 
 @pytest.fixture

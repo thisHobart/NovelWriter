@@ -223,7 +223,7 @@ class ScenePlanPage(StagePage):
         filled = [s for s in acts if s.text.strip()]
         return lore_files, acts, filled
 
-    def refresh(self) -> None:
+    def refresh(self, *, keep_action: bool = False) -> None:
         lore_files, acts, filled = self._dependency_rows()
         self._plans = artifacts.scene_plans(self.output_dir)
         outlines = artifacts.chapter_outlines(self.output_dir)
@@ -341,15 +341,15 @@ class ScenePlanPage(StagePage):
 
         if blocked:
             self.gate.set_content("被阻塞", [f"{t}：{d}" for t, d in reasons], theme.DANGER)
-            self.primary.setEnabled(False)
             self.primary.setToolTip("需先完成故事结构；也可在左侧选择强制规划。")
         else:
             self.gate.set_content("门禁已通过", ["输入依赖齐备，可以规划场景。"],
                                   theme.SUCCESS)
-            self.primary.setEnabled(True)
             self.primary.setToolTip("")
 
-        self.primary.setText("重新规划场景" if self._plans else "规划场景")
+        if not keep_action:
+            self.primary.setEnabled(not blocked)
+            self.primary.setText("重新规划场景" if self._plans else "规划场景")
         self.header.set_subtitle(
             f"{len(self._plans)} 章场景 · {len(outlines)} 份章节大纲"
             if total else "被阻塞 · 需先完成故事结构" if blocked else "详细场景大纲")

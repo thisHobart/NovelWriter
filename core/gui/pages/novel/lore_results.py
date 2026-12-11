@@ -3,6 +3,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPlainTextEdit, QMessageBox, QTabWidget, QTextBrowser
 
 from core.gui.widgets import secondary_button, primary_button
+from core.generation.errors import DEEPSEEK_BALANCE_REASON, DEEPSEEK_BALANCE_TITLE, is_saved_balance_error
 from core.generation.lore_run import load_receipt, save_draft, adopt_draft, source_fingerprint, current_content
 from core.generation.lore_repository import digest, encode
 
@@ -15,10 +16,18 @@ REASON_LABELS = {"checked": "检查结束", "attempt_limit": "达到自动修复
 REASON_LABELS["interrupted"] = "上次运行意外中断"
 REASON_LABELS["generated"] = "生成结束（标题不作模型检查）"
 REASON_LABELS["execution_error"] = "执行失败"
+REASON_LABELS[DEEPSEEK_BALANCE_REASON] = DEEPSEEK_BALANCE_TITLE
 
 #: 没能采用时，卡片上「没有采用：…」后面的原因。
 NOT_ADOPTED = {"cancelled": "已停止", "external_change": "生成期间设定被改过", "save_failed": "保存失败",
                "interrupted": "上次运行中断"}
+
+
+def balance_failure(receipt):
+    reason = receipt.get("exit_reason")
+    return reason == DEEPSEEK_BALANCE_REASON or (
+        reason == "execution_error" and any(is_saved_balance_error(issue) for issue in receipt.get("issues", []))
+    )
 
 
 def result_status(receipt, edited=False):
@@ -40,6 +49,8 @@ def result_status(receipt, edited=False):
     if status == "unchecked":
         return "校验未完成，生成稿已保留"
     if status == "failed":
+        if balance_failure(receipt):
+            return DEEPSEEK_BALANCE_TITLE
         return "执行失败，草稿已保留" if (receipt.get("candidate") or "").strip() else "没有取得内容"
     if receipt.get("exit_reason") == "manual_draft":
         return "草稿已保存，还没采用"

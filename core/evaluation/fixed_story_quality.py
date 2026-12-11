@@ -2,8 +2,8 @@
 
 This is deliberately a scripted offline model run.  It exercises the real
 prompt builders, review normalization, bounded revision loop, chapter assembly,
-acceptance gates, ledger commit path and A/B exporter without claiming that the
-scripted responses came from a live provider.
+acceptance gates, ledger commit path and A/B exporter. The scene plans and
+contract payloads are authored fixtures exercised through the planning parser.
 """
 from __future__ import annotations
 
@@ -19,9 +19,11 @@ from typing import Any, Callable, Dict
 from agents.review.domain_review_agent import DomainReviewAgent
 from core.evaluation.reader_blind_test import create_blind_test
 from core.generation.chapter_generation_loop import ChapterGenerationLoop
+from core.generation.design_contract import validate_structure_contract, validate_structure_sequence
 from core.generation.domain_profiles import get_domain_profile
 from core.generation.llm_trace import trace_model_call, trace_session, trace_stage
 from core.generation.narrative_quality import analyze_narrative_quality, summarize_narrative_reports
+from core.generation.planning_contract import CONTRACT_END, CONTRACT_START, extract_scene_plan_contract
 from core.generation.prompt_context import analyze_chinese_prose_style
 from core.generation.scene_prompt import build_scene_prompt
 from core.generation.stage_pipeline import load_stage_parameters
@@ -117,7 +119,7 @@ INITIAL_SCENES = {
 程砚摇头：“只能证明这张卡被读过。谁拿着卡，日志不回答。”
 
 陈岚的卡此刻在证物袋里。隔着透明袋，磨损的第七码像一道被人故意留下的划痕。""",
-    (2, 1): """技术员戴上手套，把便携硬盘从证物袋里取出。方屿抢过硬盘砸在地上，盘片已经碎裂；技术员接上两根导线，几秒钟后便从碎片里恢复了完整录像，画面清楚拍到方屿进入扫描室。""",
+    (2, 1): """22:05，电子证据室里，技术员给门禁卡登记，记下了磨损的第七码。他又戴上手套，把便携硬盘从证物袋里取出。方屿抢过硬盘砸在地上，盘片已经碎裂；技术员接上两根导线，几秒钟后便从碎片里恢复了完整录像，画面清楚拍到方屿进入扫描室。""",
     (2, 2): """苏澄把门禁说明书翻到接线图：“进门刷卡，出门按内侧按钮。离开不会留下持卡人记录。”
 
 方屿盯着21:17那一行：“那至少说明陈岚那时还活着。”
@@ -125,11 +127,11 @@ INITIAL_SCENES = {
 “我们没说摄像维护发生在哪一分钟。”程砚合上笔录，“你怎么知道这条记录正好落在维护窗口？”
 
 方屿没有回答，只把一次性纸杯捏出一道折痕。""",
-    (3, 1): """桌上分开放着三份材料。第一份是门禁原始日志，第二份是当晚维护排班。第三份是独立审计副本，已在21:00前导出并封存。
+    (3, 1): """22:40，程砚刚把维护窗口圈在排班表上，值班员便拿来了封存单。桌上还有门禁原始日志和今晚九点前就已封存的独立审计副本。
 
 “刷卡记录不证明是谁。”程砚说，“维护排班也不证明谁进了门。”
 
-他指向副本：“这里只记着陈岚账户在20:54导出过目录。排班只能说明方屿能预见摄像中断。我们还要核对人证和原件。”
+他指向副本：“20:54有人用陈岚的账户导出过目录。排班只能说明方屿能预见摄像中断。我们还要核对人证和原件。”
 
 每份材料都停在自己的证明边界上。""",
     (3, 2): """窗外的雨小了。方屿看着封存单，上面写着20:54。
@@ -143,7 +145,7 @@ INITIAL_SCENES = {
 他仍否认动手。程砚没有替审判下结论，只在笔录末尾写明：门禁卡线索关闭，死亡责任仍待审查。""",
 }
 
-REPAIRED_SCENE = """技术员没有碰硬盘碎片，只隔着证物袋记录破损状态。苏澄调出21:00前已经导出、封存并登记校验摘要的独立审计副本。
+REPAIRED_SCENE = """22:05，电子证据室里，技术员给门禁卡登记，记下了磨损的第七码。他没有碰硬盘碎片，只隔着证物袋记录破损状态。苏澄调出21:00前已经导出、封存并登记校验摘要的独立审计副本。
 
 “坏盘不能替我们作证。”她说，“这份副本只能说明导出前系统记录过什么，不能单独证明是谁操作。”
 
@@ -194,21 +196,31 @@ def _contract(chapter: int) -> Dict[str, Any]:
         )
     elif chapter == 2:
         common.update(
+            continuity={
+                "picks_up_from": "程砚确认刷卡日志只能证明陈岚的卡被读取，现场已将卡封存。",
+                "time_gap": "取完现场原始日志后，同日晚间 22:05",
+                "opening_positions": [{"character": "苏澄", "location": "电子证据室"}],
+            },
             reader_knows_before=["21:17 记录只证明卡被读取"],
             reader_knows_after=["离开动作不生成持卡人记录", "独立审计副本在硬盘损坏前已封存"],
             character_knowledge_after={"程砚": ["方屿预先知道摄像维护窗口"]},
             facts_added=[{"id": "F002", "fact": "门禁离开记录方式", "value": "内侧按钮不记持卡人", "first_stated_at": "scene_2"}],
-            timeline_events=[{"id": "TL002", "event": "独立审计副本完成封存", "time": "21:00", "location_id": "L002"}],
+            timeline_events=[{"id": "TL002", "event": "苏澄调出独立审计副本", "time": "22:05", "location_id": "L002"}],
             fair_play_clues=[{"id": "C002", "surface_meaning": "方屿解释21:17记录", "true_meaning": "方屿知道未公开的维护窗口", "introduced_at": "scene_2", "payoff_at": "chapter_3"}],
             evidence_updates=[{"id": "E002", "item": "独立审计副本", "origin": "21:00前导出", "type": "封存副本", "status": "校验", "custodian": "电子证据室", "chain_risk": "不能单独证明操作者"}],
         )
     else:
         common.update(
+            continuity={
+                "picks_up_from": "方屿声称刷卡记录证明陈岚那时还活着，却暴露自己知道摄像维护窗口。",
+                "time_gap": "同日晚间，调阅副本约三十五分钟后",
+                "opening_positions": [{"character": "程砚", "location": "电子证据室"}],
+            },
             reader_knows_before=["方屿知道维护窗口", "独立审计副本记录20:54导出"],
             reader_knows_after=["方屿在21:17使用陈岚的卡并放回她口袋"],
             character_knowledge_after={"程砚": ["方屿承认制造较晚活动时间"]},
             facts_added=[{"id": "F003", "fact": "21:17 门禁卡使用者", "value": "方屿", "first_stated_at": "scene_2"}],
-            timeline_events=[{"id": "TL003", "event": "方屿使用陈岚门禁卡", "time": "21:17", "location_id": "L001"}],
+            timeline_events=[{"id": "TL003", "event": "程砚核对日志、排班和独立审计副本", "time": "22:40", "location_id": "L002"}],
             plot_thread_updates=[{"id": "PT001", "thread": "谁使用陈岚门禁卡", "status": "closed", "deadline_chapter": 3}],
             evidence_updates=[{"id": "E003", "item": "方屿询问副本交付时间的陈述", "origin": "讯问笔录", "type": "供述线索", "status": "记录", "custodian": "程砚", "chain_risk": "仍需其他证据印证"}],
         )
@@ -397,21 +409,31 @@ def run_fixed_story_quality(output_dir: str | Path) -> Dict[str, Any]:
     ) * 1000
 
     stage_started = time.perf_counter()
-    structure_contract = {
-        "sections": [
-            {
-                "section": "三章短弧",
-                "section_index": 1,
-                "total_sections": 1,
-                "central_question": CASE_BIBLE["central_question"],
-                "central_conflict": CASE_BIBLE["central_conflict"],
-                "truths_introduced": CASE_BIBLE["truth"],
-                "chronology_events": CASE_BIBLE["chronology"],
-                "threads_opened": [{"id": "PT001", "thread": "谁使用陈岚门禁卡", "deadline_chapter": 3}],
-                "threads_closed": [{"id": "PT001", "chapter": 3}],
-            }
-        ]
-    }
+    sections = [
+        {
+            "section": "开端",
+            "section_index": 1,
+            "central_question": CASE_BIBLE["central_question"],
+            "central_conflict": CASE_BIBLE["central_conflict"],
+            "truths_introduced": [
+                {**record, "reveal_at_section": int(record["must_not_reveal_before"].removeprefix("chapter_"))}
+                for record in CASE_BIBLE["truth"]
+            ],
+            "chronology_events": [
+                {"id": f"EV{record['order']:03d}", **record}
+                for record in CASE_BIBLE["chronology"]
+            ],
+            "threads_opened": [{"id": "PT001", "thread": "谁使用陈岚门禁卡", "must_close_by_section": 3}],
+        },
+        {"section": "发展", "section_index": 2},
+        {"section": "结局", "section_index": 3, "threads_closed": ["PT001"]},
+    ]
+    sections = [
+        validate_structure_contract(section, i, len(sections))
+        for i, section in enumerate(sections, 1)
+    ]
+    validate_structure_sequence(sections)
+    structure_contract = {"sections": sections}
     _write_json(root / "story" / "structure" / "structure_contract.json", structure_contract)
     _write_text(root / "story" / "structure" / "act_1.md", "第一章提出记录边界；第二章排除坏盘捷径；第三章用相互印证收束。")
     _write_text(root / "story" / "planning" / "chapter_outlines" / "chapter_outlines_fixed.md", "\n\n".join(f"## 第 {chapter} 章\n{PLANS[chapter]}" for chapter in range(1, 4)))
@@ -447,16 +469,19 @@ def run_fixed_story_quality(output_dir: str | Path) -> Dict[str, Any]:
         ) * 1000
 
         stage_started = time.perf_counter()
-        for chapter in range(1, 4):
+        planning_contracts = {}
+        for chapter, plan in PLANS.items():
             contract = reviewer.build_chapter_contract(
                 chapter,
-                PLANS[chapter],
+                plan,
                 parsed_parameters,
                 LORE,
                 manager.load_case_bible(),
                 manager.load_suspense_ledger(),
             )
-            manager.save_contract(chapter, contract, PLANS[chapter])
+            response = f"{plan}\n\n{CONTRACT_START}\n{json.dumps(contract, ensure_ascii=False)}\n{CONTRACT_END}"
+            markdown, validated = extract_scene_plan_contract(response, chapter)
+            planning_contracts[chapter] = manager.save_contract(chapter, validated, markdown)
         stage_elapsed["scene_planning_and_contract"] += (
             time.perf_counter() - stage_started
         ) * 1000
@@ -469,7 +494,7 @@ def run_fixed_story_quality(output_dir: str | Path) -> Dict[str, Any]:
                 model=MODEL,
                 reviewer=reviewer,
                 profile=profile,
-                require_planning_contract=False,
+                require_planning_contract=True,
             )
 
             def generate_scene(*, _chapter=chapter, **kwargs):
@@ -487,6 +512,7 @@ def run_fixed_story_quality(output_dir: str | Path) -> Dict[str, Any]:
                     contract=kwargs["contract"],
                     previous_scene_tail=kwargs["previous_scene_tail"],
                     next_scene_plan=kwargs["next_scene_plan"],
+                    continuity_rules=kwargs["continuity_rules"],
                 )
                 return model(prompt, model=MODEL)
 
@@ -555,7 +581,7 @@ def run_fixed_story_quality(output_dir: str | Path) -> Dict[str, Any]:
         "story_structure_and_outlines", inputs=CASE_BIBLE["central_question"], output=structure_contract, calls=[], elapsed_ms=stage_elapsed["story_structure_and_outlines"]
     )
     stages["scene_planning_and_contract"] = _stage_record(
-        "scene_planning_and_contract", inputs=PLANS, output=contracts, calls=calls_by_stage["scene_planning_and_contract"], elapsed_ms=stage_elapsed["scene_planning_and_contract"]
+        "scene_planning_and_contract", inputs=PLANS, output=planning_contracts, calls=calls_by_stage["scene_planning_and_contract"], elapsed_ms=stage_elapsed["scene_planning_and_contract"]
     )
     stages["scene_prose_generation"] = _stage_record(
         "scene_prose_generation", inputs={"chapters": 3, "scenes_per_chapter": 2}, output={str(k): v.scenes for k, v in results.items()}, calls=calls_by_stage["scene_prose_generation"], elapsed_ms=stage_elapsed["scene_prose_generation"]

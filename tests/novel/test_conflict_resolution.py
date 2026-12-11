@@ -92,6 +92,27 @@ def _loop(tmp_path, manager, service, reviewer):
     return loop
 
 
+def test_published_fact_keeps_original_text_when_only_full_stop_differs(tmp_path):
+    manager = StoryLedgerManager(str(tmp_path))
+    manager.initialize()
+    service = ChapterAcceptanceService(manager)
+    review = {"stage": "chapter", "passed": True}
+    value = "登记簿留有原始签名"
+    fact = {"id": "F-001-01", "fact": "登记簿签名", "value": value}
+    for chapter, current in enumerate((value, value + "。"), 1):
+        contract = _contract(chapter, "三十四年")
+        slot = "facts_added" if chapter == 1 else "facts_confirmed"
+        contract[slot] = [{**fact, "value": current}]
+        body = "金伯利在法医中心干了三十四年。她核对了登记簿的签名。"
+        service.accept(chapter, body, contract, review, chapter - 1, _write(tmp_path, chapter, body))
+
+    ledger = manager.load_suspense_ledger()
+    assert ledger["revision"] == 2
+    assert ledger["facts"][0]["value"] == value
+    assert ledger["facts"][0]["_last_touched_chapter"] == 2
+    assert ledger["unresolved_conflicts"] == []
+
+
 @pytest.fixture
 def blocked(tmp_path):
     """Chapter 1 accepted; chapter 9 blocked on a declared reversal."""

@@ -59,6 +59,28 @@ def test_saved_parameters_are_normalized_for_generation(tmp_path):
     assert params["story_structure"] == "6-Act Structure"
 
 
+@pytest.mark.parametrize("use_saved_parameters", [True, False])
+def test_narrative_graph_seed_binds_project_genre(tmp_path, use_saved_parameters):
+    from core.generation.story_ledger import StoryLedgerManager
+
+    parameters = {"Genre": "推理悬疑"}
+    if use_saved_parameters:
+        path = tmp_path / "system" / "parameters.txt"
+        path.parent.mkdir()
+        path.write_text("Genre: 推理悬疑\n", encoding="utf-8")
+        parameters = None
+    path = tmp_path / "story" / "structure" / "structure_contract.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"sections": [{
+        "section_index": 1,
+        "threads_opened": [{"id": "PT001", "thread": "谁改了记录？"}],
+    }]}), encoding="utf-8")
+
+    assert stage_pipeline.seed_narrative_graph(str(tmp_path), parameters)["added"] == 1
+    ledger = StoryLedgerManager(str(tmp_path))
+    assert ledger.locked_profile().key == "detective_mystery"
+
+
 def test_old_page_fields_never_reach_the_model(tmp_path):
     """以前页面写过的作者、性别比例、子题材附加设置留在旧文件里也不进作品要求。"""
     system = tmp_path / "system"
@@ -499,6 +521,48 @@ def test_full_lore_run_remembers_what_is_left_and_continues_after_repair(monkeyp
     stage_pipeline.run_stage_action("lore", "repair", project,
                                     options={"receipt_id": draft["id"], "continue": True})
     assert ran == ["repair", "lore", "enhance", "titles"]
+
+
+def test_faction_repair_continues_with_character_background_generation(monkeypatch, tmp_path):
+    from core.generation.lore_run import save_receipt
+
+    project = _project(tmp_path)
+    characters = tmp_path / "story" / "lore" / "characters.json"
+    characters.parent.mkdir(parents=True)
+    characters.write_text(
+        json.dumps({"characters": [{"name": "沈宁", "role": "protagonist"}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    stopped = {
+        "id": "fac001", "kind": "factions", "subject": None,
+        "status": "unchecked", "disposition": "draft", "candidate": "势力草稿",
+        "remaining": ["enhance"], "calls": 1,
+    }
+    save_receipt(project, stopped)
+
+    def repair_factions(self, context):
+        assert context.extras["lore_repair"]["current_content"] == "势力草稿"
+        context.extras.setdefault("lore_results", []).append({
+            **stopped, "status": "complete", "disposition": "current",
+        })
+
+    def send_background(prompt, model):
+        assert "沈宁" in prompt
+        return "沈宁在白螺里长大。"
+
+    monkeypatch.setattr(stage_pipeline, "set_backend", lambda *_: None)
+    monkeypatch.setattr(LorePipeline, "_generate_factions", repair_factions)
+    monkeypatch.setattr(LorePipeline, "_guard", lambda *_, **__: None)
+    monkeypatch.setattr(lore_pipeline.ComplianceReview, "__call__", lambda *_, **__: None)
+    monkeypatch.setattr(lore_pipeline, "send_prompt", send_background)
+
+    result = stage_pipeline.run_stage_action(
+        "lore", "repair", project, options={"receipt_id": stopped["id"], "continue": True},
+    )
+
+    path = "story/lore/background_protagonist_沈宁.md"
+    assert path in result["generated_files"]
+    assert (tmp_path / path).read_text(encoding="utf-8") == "沈宁在白螺里长大。"
 
 
 def test_repair_that_still_fails_keeps_the_remaining_steps(monkeypatch, tmp_path):

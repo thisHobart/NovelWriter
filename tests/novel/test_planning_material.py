@@ -22,6 +22,7 @@ from core.generation.planning_prompt import (
 from core.generation.scene_pipeline import ScenePipeline
 from core.generation.stage_context import make_context
 from core.generation.stage_pipeline import GenerationHost, load_stage_parameters
+from core.generation.story_ledger import source_hash
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
 import check_planning  # noqa: E402
@@ -179,6 +180,34 @@ def test_facts_are_picked_by_id_and_by_the_names_the_outline_mentions(tmp_path):
     assert "PT-001-01" not in facts            # 还没了结（第 3 章才了结），不在已了结里
     # 重规划第 2 章：第 3 章要引用 F-001-02，按编号带上，哪怕第 2 章没点到罗静。
     assert "F-001-02" in _section(_material(root, 2), "既有事实和时间事件（必须遵守）")
+
+
+@pytest.mark.parametrize("publication", ["accepted", "edited", "unaccepted"])
+def test_planning_prioritizes_a_previous_ending_only_when_its_hash_is_accepted(tmp_path, publication):
+    root = _work(tmp_path)
+    published_ending = "沈宁隔着玻璃当面说明了来意。"
+    edited_ending = "沈宁用内线转述了来意。"
+    published = "只在篇首出现的文本\n" + "正文" * 1000 + "\n" + published_ending
+    body = published if publication != "edited" else published.replace(published_ending, edited_ending)
+    chapter = root / "story/content/chapters/chapter_1.md"
+    chapter.parent.mkdir(parents=True)
+    chapter.write_bytes(body.replace("\n", "\r\n").encode("utf-8"))
+    _write(root, "system/story_ledgers/suspense_ledger.json", encode({
+        "accepted_chapters": [{"chapter": 1, "content_hash": source_hash(published)}]
+        if publication != "unaccepted" else [],
+    }))
+
+    continuity = _section(_material(root, 2), "上一章结束时的状态（必须遵守）")
+    assert "沈宁收到信" in continuity
+    assert "只在篇首出现的文本" not in continuity
+    assert edited_ending not in continuity
+    if publication == "accepted":
+        assert published_ending in continuity
+        assert "上章摘要和本章承接以原文为准" in continuity
+        assert "上一章结束时的状态" in _material(root, 2, max_chars=1050).kept
+    else:
+        assert published_ending not in continuity
+        assert "已发布的结尾原文" not in continuity
 
 
 def test_over_budget_whole_blocks_go_from_the_end_and_are_listed(tmp_path):

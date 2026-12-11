@@ -128,8 +128,11 @@ def validate_lore_contract(contract: Dict[str, Any]) -> Dict[str, Any]:
 
     normalized = dict(contract)
     for field in ("era", "technology_level"):
-        if not str(normalized.get(field, "")).strip():
-            raise DesignContractError(f"世界观契约缺少 {field}", code="missing_field")
+        value = normalized.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise DesignContractError(
+                f"世界观契约的 {field} 必须填写非空文本", code="missing_field"
+            )
 
     constraints = normalized.setdefault("world_constraints", [])
     if not isinstance(constraints, list):
@@ -405,6 +408,15 @@ def _validate_truth_dependencies(
             visit(candidate, [candidate])
 
 
+def _structure_thread_deadline(record: Dict[str, Any], thread_id: str) -> int:
+    try:
+        return int(record.get("must_close_by_section"))
+    except (TypeError, ValueError, OverflowError):
+        raise DesignContractError(
+            f"悬念 {thread_id} 缺少有效的 must_close_by_section", code="missing_deadline"
+        ) from None
+
+
 def validate_structure_contract(
     contract: Dict[str, Any],
     section_index: int,
@@ -512,12 +524,7 @@ def validate_structure_contract(
         thread_id = str(record.get("id", "")).strip()
         if not thread_id:
             raise DesignContractError("threads_opened 中的记录必须提供 id", code="record_missing_id")
-        try:
-            deadline = int(record.get("must_close_by_section"))
-        except (TypeError, ValueError):
-            raise DesignContractError(
-                f"悬念 {thread_id} 缺少有效的 must_close_by_section", code="missing_deadline"
-            ) from None
+        deadline = _structure_thread_deadline(record, thread_id)
         if deadline < section_index or deadline > total_sections:
             raise DesignContractError(
                 f"悬念 {thread_id} 的 must_close_by_section 必须落在第 {section_index}"
@@ -704,7 +711,7 @@ def validate_structure_sequence(contracts: Iterable[Dict[str, Any]]) -> None:
                 raise DesignContractError(
                     f"悬念 {thread_id} 被重复开启", code="thread_reopened"
                 )
-            opened[thread_id] = (index, int(record["must_close_by_section"]), record)
+            opened[thread_id] = (index, _structure_thread_deadline(record, thread_id), record)
         for thread_id in contract.get("threads_closed", []):
             if thread_id not in opened:
                 raise DesignContractError(

@@ -29,10 +29,12 @@ from core.generation.ai_helper import (
     get_available_backends,
     get_supported_models,
 )
+from core.generation.errors import DEEPSEEK_BALANCE_DETAIL, DEEPSEEK_BALANCE_TITLE, is_deepseek_balance_error
 from core.generation.lore_repository import LoreRepository
 from core.generation.lore_run import attention_receipts
 from core.generation.parameters import creation_parameters, normalize_parameters
 from core.generation.revision_chat import make_quote
+from core.generation.scene_pipeline import SCENE_PLAN_SAVED_PREFIX
 from core.generation.stage_pipeline import load_stage_parameters
 from core.generation.story_ledger import source_hash
 from core.generation.workflow_status import (
@@ -440,8 +442,10 @@ class NovelWorkspace(QWidget):
 
         def error(exc: BaseException) -> None:
             self.refresh_all()
-            detail = str(exc) or type(exc).__name__
-            self.status.set_error("任务失败", detail)
+            if is_deepseek_balance_error(exc):
+                self.status.set_error(DEEPSEEK_BALANCE_TITLE, DEEPSEEK_BALANCE_DETAIL)
+            else:
+                self.status.set_error("任务失败", str(exc) or type(exc).__name__)
             logger.error(
                 "任务失败：%s",
                 exc,
@@ -488,8 +492,10 @@ class NovelWorkspace(QWidget):
             self.status.set_done("作品标题已改为「" + title + "」", f"原来是「{previous}」，可在作品参数页改回")
 
     def _on_task_progress(self, text: str, fraction: float) -> None:
-        """Update the status bar and refresh chapters at durable checkpoints."""
+        """Show progress and refresh stage state when an artifact is saved."""
         self.status.set_progress(text, fraction)
+        if text.startswith(SCENE_PLAN_SAVED_PREFIX):
+            self.refresh_all(scene_checkpoint=True)
         if self.chapter_page.handle_generation_progress(text):
             self.revision_panel.queue_index()
 
@@ -559,7 +565,7 @@ class NovelWorkspace(QWidget):
             states["lore"].detail += f" · {attention} 份待处理"
         return states
 
-    def refresh_all(self) -> None:
+    def refresh_all(self, *, scene_checkpoint: bool = False) -> None:
         """产物或输出目录变化后的统一刷新入口。
 
         页面 refresh() 里可能再发 artifacts_changed（总览页就是这么做的），
@@ -569,11 +575,11 @@ class NovelWorkspace(QWidget):
             return
         self._refreshing = True
         try:
-            self._refresh_all()
+            self._refresh_all(scene_checkpoint=scene_checkpoint)
         finally:
             self._refreshing = False
 
-    def _refresh_all(self) -> None:
+    def _refresh_all(self, *, scene_checkpoint: bool = False) -> None:
         output_dir = self.output_dir()
         self.revision_panel.queue_index()
         if not self.runner.busy:
@@ -603,7 +609,9 @@ class NovelWorkspace(QWidget):
         self.workflow_page.set_states(states)
 
         current = self.stack.currentWidget()
-        if isinstance(current, StagePage) and current is not self.workflow_page:
+        if current is self.scene_page and scene_checkpoint:
+            self.scene_page.refresh(keep_action=True)
+        elif isinstance(current, StagePage) and current is not self.workflow_page:
             current.refresh()
 
         if not self.runner.busy:

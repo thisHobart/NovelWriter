@@ -1613,6 +1613,7 @@ class ChapterGenerationLoop:
                 result.chapter_review.to_dict(),
                 result.base_revision,
                 resolved_path,
+                plan_content=result.plan_content,
             )
             if result.regeneration_marker:
                 try:
@@ -1959,53 +1960,58 @@ class ChapterGenerationLoop:
             result.contract,
         )
         target = scene_number - 1
-        previous_tail = (
-            result.scenes[target - 1][-2500:]
-            if target > 0
-            else self._load_previous_chapter_tail(chapter_number)
-        )
-        next_plan = scene_plans[target + 1] if target + 1 < len(scene_plans) else ""
-        # 验收报告列的是确定性校验挑出来的硬问题，比评分意见具体得多。带着它去
-        # 复评，评审先核对这几条有没有落实，而不是把重修稿当成一份新稿从头挑毛病
-        # ——后者会让每一轮的判定标准都不一样，重修永远追不上。
-        requested = [issue.message for issue in report.blocking_issues]
-        scene_review = self.reviewer.review_scene(
-            revised_scene,
-            scene_plans[target],
-            scene_number,
-            previous_tail,
-            next_plan,
-            result.contract,
-            self.ledger.load_case_bible(),
-            self.ledger.load_suspense_ledger(),
-            repairs_requested=requested,
-        )
-        self.ledger.save_review(
-            chapter_number,
-            f"acceptance_retry_{attempt + 1}_scene_{scene_number}",
-            scene_review.to_dict(),
-        )
-        if not scene_review.passed:
-            return False
-
         candidate_scenes = list(result.scenes)
         candidate_scenes[target] = revised_scene
-        chapter_review = self._review_complete_chapter(
-            "\n\n---\n\n".join(candidate_scenes),
-            result.contract,
-            self.ledger.load_case_bible(),
-            self.ledger.load_suspense_ledger(),
-            self._load_previous_chapter_tail(chapter_number),
-            repairs_requested=requested,
-            chapter_number=chapter_number,
-        )
-        self.ledger.save_review(
-            chapter_number,
-            f"acceptance_retry_{attempt + 1}_chapter",
-            chapter_review.to_dict(),
-        )
-        if not chapter_review.passed:
-            return False
+        parameters = getattr(self, "_generation_context", {}).get("parameters", {})
+        if resolve_quality_loop_mode(parameters) == QUALITY_LOOP_OFF:
+            scene_review = skipped_review(f"scene_{scene_number}")
+            chapter_review = skipped_review("chapter")
+        else:
+            previous_tail = (
+                result.scenes[target - 1][-2500:]
+                if target > 0
+                else self._load_previous_chapter_tail(chapter_number)
+            )
+            next_plan = scene_plans[target + 1] if target + 1 < len(scene_plans) else ""
+            # 验收报告列的是确定性校验挑出来的硬问题，比评分意见具体得多。带着它去
+            # 复评，评审先核对这几条有没有落实，而不是把重修稿当成一份新稿从头挑毛病
+            # ——后者会让每一轮的判定标准都不一样，重修永远追不上。
+            requested = [issue.message for issue in report.blocking_issues]
+            scene_review = self.reviewer.review_scene(
+                revised_scene,
+                scene_plans[target],
+                scene_number,
+                previous_tail,
+                next_plan,
+                result.contract,
+                self.ledger.load_case_bible(),
+                self.ledger.load_suspense_ledger(),
+                repairs_requested=requested,
+            )
+            self.ledger.save_review(
+                chapter_number,
+                f"acceptance_retry_{attempt + 1}_scene_{scene_number}",
+                scene_review.to_dict(),
+            )
+            if not scene_review.passed:
+                return False
+
+            chapter_review = self._review_complete_chapter(
+                "\n\n---\n\n".join(candidate_scenes),
+                result.contract,
+                self.ledger.load_case_bible(),
+                self.ledger.load_suspense_ledger(),
+                self._load_previous_chapter_tail(chapter_number),
+                repairs_requested=requested,
+                chapter_number=chapter_number,
+            )
+            self.ledger.save_review(
+                chapter_number,
+                f"acceptance_retry_{attempt + 1}_chapter",
+                chapter_review.to_dict(),
+            )
+            if not chapter_review.passed:
+                return False
 
         result.scenes = candidate_scenes
         result.scene_reviews[target] = scene_review

@@ -16,10 +16,11 @@ from core.generation.chapter_continuity import (
     continuity_defects,
     continuity_instructions,
     continuity_schema_block,
+    published_tail_text,
     timeline_mesh_findings,
 )
 from core.generation.helper_fns import parse_scene_sections
-from core.generation.story_ledger import StoryLedgerManager
+from core.generation.story_ledger import StoryLedgerManager, fact_text_matches
 
 
 CONTRACT_START = "<!-- CHAPTER_CONTRACT_START -->"
@@ -510,9 +511,7 @@ def previous_state_text(
     if isinstance(last_event, dict) and last_event:
         parts.append(f"第 {previous} 章最后一个时间事件：\n" + event_line(last_event))
     if str(tail or "").strip():
-        parts.append(
-            f"第 {previous} 章的结尾原文（只用来决定本章从哪里接起）：\n" + str(tail)[-2000:]
-        )
+        parts.append(published_tail_text(previous, str(tail)))
     return "\n\n".join(parts)
 
 
@@ -690,20 +689,22 @@ def validate_planning_contract(
             raise PlanningContractError(f"本章线索 id 重复：{thread_id}")
         seen_ids.add(thread_id)
         record["status"] = status
-        if action == "advance" and not [
-            item for item in record.get("via_node_ids", []) if str(item).strip()
-        ]:
+        via_node_ids = record.get("via_node_ids", [])
+        if not isinstance(via_node_ids, list) or any(
+            not isinstance(node_id, str) or not node_id.strip() for node_id in via_node_ids
+        ):
+            raise PlanningContractError(
+                f"情节线 {_thread_label(thread_id, record)} 的 via_node_ids 必须是节点 ID 字符串数组",
+                chapters=(chapter_number,),
+                code="invalid_thread_via_node_ids",
+            )
+        if action == "advance" and not via_node_ids:
             raise PlanningContractError(
                 f"情节线 {_thread_label(thread_id, record)} 声明 advance 时必须提供 via_node_ids",
                 chapters=(chapter_number,),
                 code="thread_advance_without_node",
             )
         if action == "open":
-            if record.get("extend") and int(record.get("deadline_chapter", 0)) <= chapter_number:
-                raise PlanningContractError(
-                    f"悬念 {_thread_label(thread_id, record)} 延期后的 deadline_chapter "
-                    f"必须晚于本章第 {chapter_number} 章"
-                )
             try:
                 deadline = int(record.get("deadline_chapter"))
             except (TypeError, ValueError):
@@ -711,6 +712,11 @@ def validate_planning_contract(
                     f"本章埋下的悬念 {_thread_label(thread_id, record)} 缺少有效的 "
                     "deadline_chapter，必须说明最晚在第几章了结"
                 ) from None
+            if record.get("extend") and deadline <= chapter_number:
+                raise PlanningContractError(
+                    f"悬念 {_thread_label(thread_id, record)} 延期后的 deadline_chapter "
+                    f"必须晚于本章第 {chapter_number} 章"
+                )
             if deadline < chapter_number:
                 raise PlanningContractError(
                     f"悬念 {_thread_label(thread_id, record)} 的截止章早于埋下它的本章"
@@ -936,6 +942,10 @@ def _chapter_or_none(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _same_fact_definition(existing: Dict[str, Any], proposed: Dict[str, Any]) -> bool:
+    return all(fact_text_matches(existing.get(key), proposed.get(key)) for key in ("fact", "value"))
 
 
 def _fact_definition_conflict(
@@ -1221,10 +1231,7 @@ def iter_history_defects(
         if previous is None:
             continue
         existing_chapter, existing = previous
-        if (
-            existing.get("fact") == record.get("fact")
-            and existing.get("value") == record.get("value")
-        ):
+        if _same_fact_definition(existing, record):
             continue
         yield _fact_definition_conflict(
             fact_id, existing, record, existing_chapter, chapter_number
@@ -1454,10 +1461,7 @@ def iter_contract_defects(
         for record in contract.get("facts_added", []):
             fact_id = str(record["id"])
             previous = known_facts.get(fact_id)
-            if previous and (
-                previous[1].get("fact") != record.get("fact")
-                or previous[1].get("value") != record.get("value")
-            ):
+            if previous and not _same_fact_definition(previous[1], record):
                 yield _fact_definition_conflict(
                     fact_id,
                     previous[1],
