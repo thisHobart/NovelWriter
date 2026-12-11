@@ -14,6 +14,7 @@ REASON_LABELS = {"checked": "检查结束", "attempt_limit": "达到自动修复
                  "save_failed": "保存失败", "manual_adoption": "已手动采用", "manual_draft": "已保存草稿"}
 REASON_LABELS["interrupted"] = "上次运行意外中断"
 REASON_LABELS["generated"] = "生成结束（标题不作模型检查）"
+REASON_LABELS["execution_error"] = "执行失败"
 
 #: 没能采用时，卡片上「没有采用：…」后面的原因。
 NOT_ADOPTED = {"cancelled": "已停止", "external_change": "生成期间设定被改过", "save_failed": "保存失败",
@@ -34,8 +35,12 @@ def result_status(receipt, edited=False):
         return "有问题，就用现在的" if receipt.get("accepted") else "有问题，已保存"
     if current and status == "unchecked":
         return "已保存，检查没做完"
+    if status == "needs_changes":
+        return "校验未通过，生成稿已保留"
+    if status == "unchecked":
+        return "校验未完成，生成稿已保留"
     if status == "failed":
-        return "没有取得内容"
+        return "执行失败，草稿已保留" if (receipt.get("candidate") or "").strip() else "没有取得内容"
     if receipt.get("exit_reason") == "manual_draft":
         return "草稿已保存，还没采用"
     return "没有采用：" + NOT_ADOPTED.get(receipt.get("exit_reason"), "返回内容读不出来")

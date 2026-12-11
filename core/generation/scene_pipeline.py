@@ -7,10 +7,12 @@ compatible with existing NovelWriter workspaces.
 """
 from __future__ import annotations
 
+from core.generation.latest_draft import capture_draft
 from core.generation.errors import fail
 from core.generation.ai_helper import send_prompt, get_backend
 import json
 from glob import glob
+from pathlib import Path
 from core.generation.helper_fns import (
     open_file,
     parse_chapter_numbers,
@@ -19,6 +21,7 @@ from core.generation.helper_fns import (
     save_prompt_to_file,
     write_file,
 )
+from core.generation.lore_repository import LoreRepository
 from core.generation.prompt_context import (
     build_location_guidance,
     find_scene_world_conflicts,
@@ -191,10 +194,25 @@ class ScenePipeline:
         # Callers that already validated and semantically normalised the
         # contract must be able to save that exact object.  Re-extracting the
         # raw LLM response here would silently discard the corrections.
-        if scene_markdown is None or contract is None:
-            scene_markdown, contract = extract_scene_plan_contract(response, chapter_number)
-        write_file(scene_plan_path, scene_markdown)
-        StoryLedgerManager(output_dir).save_contract(chapter_number, contract, scene_markdown)
+        with capture_draft(output_dir, "scenes", chapter_number, f"第 {chapter_number} 章场景") as draft:
+            draft.remember(response)
+            if scene_markdown is None or contract is None:
+                scene_markdown, contract = extract_scene_plan_contract(response, chapter_number)
+            ledger = StoryLedgerManager(output_dir)
+            contract_path = Path(ledger.chapter_contract_path(chapter_number))
+            previous = contract_path.read_bytes() if contract_path.is_file() else None
+            ledger.save_contract(chapter_number, contract, scene_markdown)
+            try:
+                LoreRepository._atomic(Path(scene_plan_path), scene_markdown.encode("utf-8"))
+            except OSError as error:
+                try:
+                    if previous is None:
+                        contract_path.unlink(missing_ok=True)
+                    else:
+                        LoreRepository._atomic(contract_path, previous)
+                except OSError as rollback_error:
+                    error.add_note(f"恢复场景契约失败：{rollback_error}")
+                raise
         return scene_markdown
 
     @staticmethod
@@ -331,45 +349,6 @@ class ScenePipeline:
         )
         return "\n".join(lines)
 
-    def _archive_planning_attempt(
-        self, output_dir, chapter_number, attempt, prompt, response, defects
-    ):
-        """Keep every rejected draft so the retry loop can be inspected later.
-
-        Only the accepted plan is saved into the project; without this the
-        question "did the feedback actually improve the output?" has no evidence
-        behind it at all.
-        """
-        if not output_dir:
-            return
-        try:
-            archive_dir = os.path.join(
-                output_dir, "archive", "planning_retries", f"chapter_{chapter_number}"
-            )
-            os.makedirs(archive_dir, exist_ok=True)
-            stamp = f"attempt_{attempt + 1}"
-            write_file(
-                os.path.join(archive_dir, f"{stamp}_prompt.md"), prompt or ""
-            )
-            write_file(
-                os.path.join(archive_dir, f"{stamp}_response.md"), response or "（空响应）"
-            )
-            write_file(
-                os.path.join(archive_dir, f"{stamp}_defects.json"),
-                json.dumps(
-                    [
-                        {"code": getattr(d, "code", ""), "message": str(d)}
-                        for d in defects
-                    ],
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-            )
-        except OSError as exc:
-            self.app.logger.warning(
-                "Could not archive planning attempt for Chapter %s: %s", chapter_number, exc
-            )
-
     def _note_accepted_plan(self, chapter_number, scene_markdown, output_dir, scene_range):
         """收下的规划再看两项，只写进运行记录、不打回：场景数在不在建议范围里，有没有
         登记表里没有的人名和地名。判断和规划检查脚本是同一套（``planning_checks``）。"""
@@ -404,69 +383,69 @@ class ScenePipeline:
         收下的规划再按 ``scene_range``（场景数的建议范围）和名称与规则登记表看一遍，
         只写进运行记录、不打回（``_note_accepted_plan``）。
         """
-        seen_defects = []
-        rejected_draft = ""
-        previous_signature = None
-        last_error = None
+        with capture_draft(output_dir, "scenes", chapter_number, f"第 {chapter_number} 章场景") as draft:
+            seen_defects = []
+            rejected_draft = ""
+            previous_signature = None
+            last_error = None
 
-        for attempt in range(self.planning_retry_limit + 1):
-            retry_prompt = prompt
-            if seen_defects:
-                retry_prompt += self._repair_instructions(rejected_draft, seen_defects)
+            for attempt in range(self.planning_retry_limit + 1):
+                retry_prompt = prompt
+                if seen_defects:
+                    retry_prompt += self._repair_instructions(rejected_draft, seen_defects)
 
-            response = send_prompt(retry_prompt, model=selected_model)
-            if not response or not response.strip():
-                result, defects = None, [PlanningContractError("大模型没有返回场景规划")]
-            else:
-                result, defects = self._validate_planning_draft(
-                    response,
-                    chapter_number,
-                    lore_content,
-                    story_params,
-                    output_dir,
-                    selected_model,
-                    require_complete_sequence,
-                )
-            if result is not None:
-                self._note_accepted_plan(chapter_number, result[1], output_dir, scene_range)
-                return result
+                response = draft.remember(send_prompt(retry_prompt, model=selected_model))
+                if not response or not response.strip():
+                    result, defects = None, [PlanningContractError("大模型没有返回场景规划")]
+                else:
+                    result, defects = self._validate_planning_draft(
+                        response,
+                        chapter_number,
+                        lore_content,
+                        story_params,
+                        output_dir,
+                        selected_model,
+                        require_complete_sequence,
+                    )
+                if result is not None:
+                    self._note_accepted_plan(chapter_number, result[1], output_dir, scene_range)
+                    return result
 
-            self._archive_planning_attempt(
-                output_dir, chapter_number, attempt, retry_prompt, response, defects
+                last_error = defects[0]
+                rejected_draft = response or ""
+                for defect in defects:
+                    if all(str(defect) != str(existing) for existing in seen_defects):
+                        seen_defects.append(defect)
+
+                signature = self._defect_signature(defects)
+                if attempt > 0 and signature == previous_signature:
+                    # 已经把问题连同原稿交回去了，模型仍然原样重现同一组缺陷：
+                    # 再试只是重复烧钱，停下来把问题交给人。
+                    self.app.logger.warning(
+                        "Chapter %s planning made no progress on retry %s; stopping early",
+                        chapter_number,
+                        attempt,
+                    )
+                    break
+                previous_signature = signature
+
+                if attempt < self.planning_retry_limit:
+                    self.app.logger.warning(
+                        "Chapter %s planning failed validation; retry %s/%s: %s",
+                        chapter_number,
+                        attempt + 1,
+                        self.planning_retry_limit,
+                        "；".join(str(defect) for defect in defects),
+                    )
+
+            if not draft.text:
+                raise PlanningContractError("模型没有返回内容", chapters=(chapter_number,), code="empty_response")
+            summary = "\n".join(str(defect) for defect in seen_defects) or str(last_error)
+            raise PlanningContractError(
+                f"第 {chapter_number} 章场景规划在 {self.planning_retry_limit} 次重试后仍未通过：{summary}",
+                chapters=(chapter_number,),
+                code=getattr(last_error, "code", "planning_retry_exhausted"),
             )
-            last_error = defects[0]
-            rejected_draft = response or ""
-            for defect in defects:
-                if all(str(defect) != str(existing) for existing in seen_defects):
-                    seen_defects.append(defect)
-
-            signature = self._defect_signature(defects)
-            if attempt > 0 and signature == previous_signature:
-                # 已经把问题连同原稿交回去了，模型仍然原样重现同一组缺陷：
-                # 再试只是重复烧钱，停下来把问题交给人。
-                self.app.logger.warning(
-                    "Chapter %s planning made no progress on retry %s; stopping early",
-                    chapter_number,
-                    attempt,
-                )
-                break
-            previous_signature = signature
-
-            if attempt < self.planning_retry_limit:
-                self.app.logger.warning(
-                    "Chapter %s planning failed validation; retry %s/%s: %s",
-                    chapter_number,
-                    attempt + 1,
-                    self.planning_retry_limit,
-                    "；".join(str(defect) for defect in defects),
-                )
-
-        summary = "；".join(str(defect) for defect in seen_defects) or str(last_error)
-        raise PlanningContractError(
-            f"第 {chapter_number} 章场景规划在 {self.planning_retry_limit} 次重试后仍未通过：{summary}",
-            chapters=(chapter_number,),
-            code=getattr(last_error, "code", "planning_retry_exhausted"),
-        )
 
     def _plan_path_for_chapter(self, output_dir, chapter_number):
         matches = glob(
@@ -763,7 +742,7 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
         )
 
     def _generate_valid_outline_response(
-        self, prompt, selected_model, section_name, section_content, story_params
+        self, prompt, selected_model, section_name, section_content, story_params, output_dir=None, draft_key=None
     ):
         """Generate one section's chapter outline, retrying with its own draft.
 
@@ -774,65 +753,69 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
         事，此前一路穿到整章写完才被抓住，而那时重修改不掉——大纲要求这么写。在这
         里拦一次一个结构部分只花一次调用，下游少赔一轮定向重修就回本了。
         """
-        reviewer = self._outline_reviewer(selected_model, story_params)
-        seen = []
-        rejected = ""
-        previous = None
-        for attempt in range(self.planning_retry_limit + 1):
-            retry_prompt = prompt
-            if seen:
-                retry_prompt += self._repair_instructions(rejected, seen)
+        with capture_draft(output_dir, "scenes", draft_key or "outline:" + section_name,
+                           f"{zh_label(section_name)} · 章节大纲") as draft:
+            reviewer = self._outline_reviewer(selected_model, story_params)
+            seen = []
+            rejected = ""
+            previous = None
+            for attempt in range(self.planning_retry_limit + 1):
+                retry_prompt = prompt
+                if seen:
+                    retry_prompt += self._repair_instructions(rejected, seen)
 
-            response = send_prompt(retry_prompt, model=selected_model)
-            problems = []
-            if not response or not response.strip():
-                problems.append("大模型没有返回章节大纲")
-            else:
-                conflicts = find_scene_world_conflicts(
-                    response, section_content, story_params
-                )
-                if conflicts:
-                    problems.append(
-                        "大纲"
-                        + world_conflict_message(conflicts, story_params, source="故事结构")
+                response = draft.remember(send_prompt(retry_prompt, model=selected_model))
+                problems = []
+                if not response or not response.strip():
+                    problems.append("大模型没有返回章节大纲")
+                else:
+                    conflicts = find_scene_world_conflicts(
+                        response, section_content, story_params
                     )
-                elif not parse_chapter_numbers(response):
-                    problems.append(
-                        "没有可识别的章标题。每一章都必须单独成行，"
-                        "写成“### 第 N 章：标题”，不要用“第一章”这种中文数字"
+                    if conflicts:
+                        problems.append(
+                            "大纲"
+                            + world_conflict_message(conflicts, story_params, source="故事结构")
+                        )
+                    elif not parse_chapter_numbers(response):
+                        problems.append(
+                            "没有可识别的章标题。每一章都必须单独成行，"
+                            "写成“### 第 N 章：标题”，不要用“第一章”这种中文数字"
+                        )
+                # 结构不成立时不评审：评审要引大纲原文，而这一稿连章标题都还没有。
+                if not problems and reviewer is not None:
+                    problems.extend(
+                        self._outline_review_problems(
+                            reviewer, response, section_name, section_content, seen
+                        )
                     )
-            # 结构不成立时不评审：评审要引大纲原文，而这一稿连章标题都还没有。
-            if not problems and reviewer is not None:
-                problems.extend(
-                    self._outline_review_problems(
-                        reviewer, response, section_name, section_content, seen
-                    )
-                )
-            if not problems:
-                return response
+                if not problems:
+                    return response
 
-            rejected = response or ""
-            for problem in problems:
-                if problem not in seen:
-                    seen.append(problem)
-            self.app.logger.warning(
-                "Section '%s' outline failed validation (attempt %s/%s): %s",
-                section_name,
-                attempt + 1,
-                self.planning_retry_limit + 1,
-                "；".join(problems),
-            )
-            if attempt > 0 and problems == previous:
+                rejected = response or ""
+                for problem in problems:
+                    if problem not in seen:
+                        seen.append(problem)
                 self.app.logger.warning(
-                    "Section '%s' outline made no progress; stopping early", section_name
+                    "Section '%s' outline failed validation (attempt %s/%s): %s",
+                    section_name,
+                    attempt + 1,
+                    self.planning_retry_limit + 1,
+                    "；".join(problems),
                 )
-                break
-            previous = problems
-        raise PlanningContractError(
-            f"“{zh_label(section_name)}”的章节大纲在 {self.planning_retry_limit} 次重试后仍未通过："
-            + "；".join(seen),
-            code="outline_retry_exhausted",
-        )
+                if attempt > 0 and problems == previous:
+                    self.app.logger.warning(
+                        "Section '%s' outline made no progress; stopping early", section_name
+                    )
+                    break
+                previous = problems
+            if not draft.text:
+                raise PlanningContractError("模型没有返回内容", code="empty_response")
+            raise PlanningContractError(
+                f"“{zh_label(section_name)}”的章节大纲在 {self.planning_retry_limit} 次重试后仍未通过："
+                + "\n".join(seen),
+                code="outline_retry_exhausted",
+            )
 
     def _outline_review_problems(
         self, reviewer, outline, section_name, section_content, already_seen
@@ -999,6 +982,8 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
                     current_section_name,
                     detailed_section_content,
                     story_params,
+                    output_dir=output_dir,
+                    draft_key="outline:" + os.path.splitext(os.path.basename(output_filepath))[0],
                 )
             except PlanningContractError as exc:
                 failed_sections.append((current_section_name, str(exc)))
@@ -1297,13 +1282,14 @@ chapter_function 说明本章在全书中承担什么功能，取值只能是
                 + detail,
             )
         else:
-            self._validate_sequence_with_retries(
-                output_dir,
-                max(claimed_chapters) if claimed_chapters else 0,
-                selected_model,
-                lore_content,
-                story_params,
-            )
+            with capture_draft(output_dir, "scenes", "sequence", "跨章场景检查"):
+                self._validate_sequence_with_retries(
+                    output_dir,
+                    max(claimed_chapters) if claimed_chapters else 0,
+                    selected_model,
+                    lore_content,
+                    story_params,
+                )
         if generated_chapters:
             generated_text = "、".join(map(str, generated_chapters))
             message = f"已生成第 {generated_text} 章的场景规划。"

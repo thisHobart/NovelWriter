@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from pathlib import Path
 import re
 from uuid import uuid4
@@ -10,7 +11,7 @@ from core.generation.design_contract import DesignContractError
 from core.common.cancellation import GenerationCancelled
 from core.generation.parameters import creation_parameters, parameter_label, record_run, requirements_block
 from core.generation.lore_run import (
-    save_receipt, source_fingerprint, LABELS,
+    product_key, save_receipt, source_fingerprint, LABELS,
 )
 import time
 
@@ -44,7 +45,8 @@ class ComplianceReview:
         self.phase_started = time.monotonic()
         self.calls = 0
         self.started = time.monotonic()
-        self.identity = uuid4().hex
+        identity = product_key({"kind": kind, "subject": subject})
+        self.identity = sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()
         self.last_raw = ""
         self.outcome = None
         self.receipt = {"id": self.identity, "kind": kind, "subject": subject,
@@ -87,7 +89,6 @@ class ComplianceReview:
         self.notify("生成" if self.attempt == 1 and not self.manual_repair else "修复")
         self._write(f"attempt_{self.attempt}_prompt.md", prompt)
         response = self.request(prompt)
-        self._write(f"attempt_{self.attempt}_candidate.txt", response or "")
         self.last_raw = response if response and response.strip() else self.last_raw
         self.receipt.update(candidate=self.last_raw, attempt=self.attempt, calls=self.calls)
         save_receipt(self.context.output_dir, self.receipt)
@@ -128,7 +129,7 @@ class ComplianceReview:
                           + "\n\n请保留无关内容，修复以下具体问题并返回完整内容：\n" + "\n".join(issues))
                 raw = self.generate(request)
                 if not raw or not raw.strip():
-                    issues = ["模型返回了空内容"]
+                    issues = ["模型没有返回内容"]
                     continue
                 self.failure_keys = None
                 try:
@@ -165,7 +166,7 @@ class ComplianceReview:
         except Exception as exc:
             # 此处只维护运行状态，不把执行失败转换成可用候选。
             try:
-                self.finish("failed", "execution_error", [f"{type(exc).__name__}: {exc}"])
+                self.finish("failed", "execution_error", [str(exc)])
             except OSError as storage_error:
                 exc.add_note(f"保存失败状态时另遇 {type(storage_error).__name__}: {storage_error}")
             raise

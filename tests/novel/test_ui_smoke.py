@@ -252,11 +252,11 @@ def _tab_names(page):
     return [page.tabs.tabText(i).split(" ")[0] for i in range(page.tabs.count())]
 
 
-def test_empty_lore_shows_one_explanation_and_no_tabs(app, tmp_path):
+def test_empty_lore_shows_empty_current_and_generated_views(app, tmp_path):
     page = LorePage()
     page.output_dir = str(tmp_path)
     page.refresh()
-    assert page.tabs.count() == 0 and page.tabs.isHidden()
+    assert [page.versions.tabText(i) for i in range(2)] == ["当前内容", "AI 生成稿"]
     assert page.status_label.text().startswith("还没有世界设定")
     assert page.generate_button.text() == "生成世界设定"
     assert page.generate_button.toolTip() == "按作品参数一次写好势力、人物、世界观和人物背景（约 13 次请求）"
@@ -441,8 +441,8 @@ def _result(root, kind, status, disposition="current", **extra):
 
 def _result_cards(page):
     from core.gui.widgets import Card
-    index = _tab_names(page).index("生成结果")
-    return page.tabs.widget(index).findChildren(Card)
+    assert page.versions.tabText(1) == "AI 生成稿"
+    return page.versions.widget(1).findChildren(Card)
 
 
 def _card_title(card):
@@ -455,6 +455,26 @@ def _buttons(widget):
 
 def _blue_buttons(widget):
     return [b.text() for b in widget.findChildren(QPushButton) if b.property("variant") == "primary"]
+
+
+@pytest.mark.parametrize("stage,page_class", [("structure", StructurePage), ("scenes", ScenePlanPage)])
+def test_generation_tabs_restore_only_latest_draft_and_exact_error(app, tmp_path, stage, page_class):
+    from core.generation.latest_draft import capture_draft
+
+    with capture_draft(tmp_path, stage, "1", "第 1 章场景") as draft:
+        draft.remember("更早的原文")
+    model_error = "Error code: 429\nRate limit reached"
+    with pytest.raises(RuntimeError, match="429"):
+        with capture_draft(tmp_path, stage, "1", "第 1 章场景") as draft:
+            draft.remember("本轮有内容的原文")
+            draft.remember(" ")
+            raise RuntimeError(model_error)
+    page = page_class()
+    page.set_output_dir(str(tmp_path))
+    assert [page.versions.tabText(i) for i in range(2)] == ["当前内容", "AI 生成稿"]
+    generated = page.versions.widget(1)
+    assert any(label.text() == model_error for label in generated.findChildren(QLabel))
+    assert [view.toPlainText() for view in generated.findChildren(QTextBrowser)] == ["本轮有内容的原文"]
 
 
 def test_results_show_latest_card_per_product_with_only_relevant_buttons(app, tmp_path):
@@ -478,21 +498,44 @@ def test_results_show_latest_card_per_product_with_only_relevant_buttons(app, tm
     assert _buttons(world) == []
     assert _buttons(cast) == ["再修一次并继续生成", "编辑原文"]
     cast_text = [label.text() for label in cast.findChildren(QLabel)]
-    assert not any("尚不能读取" in text for text in cast_text)       # 读取报错只在悬停提示里
-    assert any(text.startswith("当前设定没有被替换") for text in cast_text)
-    assert "尚不能读取" in cast.toolTip()
+    assert "返回内容尚不能读取" in cast_text
     faction_text = [label.text() for label in faction.findChildren(QLabel)]
     assert "势力数量不对" in faction_text                              # 已保存的问题照旧列在卡上
-    assert _buttons(faction) == ["让 AI 再修一次", "编辑", "更早的记录（1）"]
+    assert _buttons(faction) == ["让 AI 再修一次", "编辑"]
+    assert not any("旧的问题" in label.text() for label in faction.findChildren(QLabel))
     assert page.step_buttons["factions"]._meta.text() == "1 个"      # 要处理的事不挂在分步按钮上
     assert _blue_buttons(page) == ["去处理（2 份）"]                  # 蓝色只有页头那一个
     assert page.side_button.isHidden()                                # 整段生成停在人物，不给「下一步」
     page._open_tab("世界观")
     page.generate_button.click()
-    assert _tab_names(page)[page.tabs.currentIndex()] == "生成结果"
+    assert page.versions.tabText(page.versions.currentIndex()) == "AI 生成稿"
 
 
-def test_finished_result_cards_are_one_line_and_name_titles_as_on_the_tab(app, tmp_path):
+@pytest.mark.parametrize("candidate", ["", "已生成的势力原文"])
+def test_failed_lore_result_explains_failure_and_opens_any_retained_candidate(app, tmp_path, monkeypatch, candidate):
+    from core.gui.pages.novel.lore_results import GenerationDraftEditor
+
+    issue = "评审请求超时" if candidate else "模型返回了空内容"
+    _result(tmp_path, "factions", "failed", "draft", candidate=candidate, issues=[issue])
+    page = LorePage()
+    page.output_dir = str(tmp_path)
+    page.refresh()
+    card, = _result_cards(page)
+    assert any(issue in label.text() for label in card.findChildren(QLabel))
+
+    if candidate:
+        assert _card_title(card) == "势力 · 执行失败，草稿已保留"
+        original = []
+        monkeypatch.setattr(GenerationDraftEditor, "exec", lambda editor: original.append(editor.field.toPlainText()))
+        next(button for button in card.findChildren(QPushButton) if button.text() == "编辑原文").click()
+        assert original == [candidate]
+    else:
+        assert _card_title(card) == "势力 · 没有取得内容"
+        assert _buttons(card) == ["让 AI 再修一次"]
+        assert any("没有可显示的原文" in label.text() for label in card.findChildren(QLabel))
+
+
+def test_finished_result_cards_show_text_and_use_product_labels(app, tmp_path):
     _lore_project(tmp_path)
     _result(tmp_path, "titles", "complete", created_at=1)
     _result(tmp_path, "world", "complete", created_at=2, notes=["基调：信息不足"])
@@ -501,7 +544,7 @@ def test_finished_result_cards_are_one_line_and_name_titles_as_on_the_tab(app, t
     page.refresh()
     world, titles = _result_cards(page)
     assert _card_title(titles) == "候选标题 · 已完成"                 # 和页签同一个叫法
-    assert titles.body.contentsMargins().top() == 0                    # 只有标题的卡不留正文边距
+    assert any(view.toPlainText() == "x" for view in titles.findChildren(QTextBrowser))
     assert world.body.contentsMargins().top() > 0
 
 
@@ -540,7 +583,7 @@ def test_ready_setting_points_to_the_next_stage_and_hides_regeneration_in_more(a
     assert page.generate_button.text() == "下一步：故事结构"
     assert page.regenerate_action.isVisible()
     assert page.status_label.text() == ("世界设定已就绪：1 个势力 · 1 个人物 · 世界观 · 1 份人物背景。"
-                                        "有 2 条检查备注，在「生成结果」里。")
+                                        "有 2 条检查备注，在「AI 生成稿」里。")
     assert page.side_button.isHidden()                                # 蓝色按钮已经是「下一步」
     went = []
     page.navigate_requested.connect(went.append)

@@ -435,7 +435,7 @@ class NovelWorkspace(QWidget):
 
         def error(exc: BaseException) -> None:
             self.refresh_all()
-            detail = " | ".join(str(exc).splitlines()) or type(exc).__name__
+            detail = str(exc) or type(exc).__name__
             self.status.set_error("任务失败", detail)
             logger.error(
                 "任务失败：%s",
@@ -445,7 +445,7 @@ class NovelWorkspace(QWidget):
 
         def cancelled() -> None:
             self.refresh_all()
-            self.status.set_dirty("任务已取消", "已返回内容保留，可到「世界设定 → 生成结果」查看。")
+            self.status.set_dirty("任务已取消", "可在当前阶段查看 AI 生成稿。")
 
         self.runner.run(
             work,

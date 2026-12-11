@@ -7,6 +7,7 @@ compatible with existing NovelWriter workspaces.
 """
 from __future__ import annotations
 
+from core.generation.latest_draft import capture_draft
 from core.generation.errors import fail
 from core.generation.lore_repository import lore_context
 from core.generation.ai_helper import send_prompt, get_backend
@@ -65,6 +66,16 @@ class StructurePipeline:
         self.app = app
         self.cancel_token = CancelToken()
         self.dir_manager = get_directory_manager(app.get_output_dir(), use_new_structure=True)
+
+    @staticmethod
+    def _generate_text(output_dir, path, title, prompt, model):
+        key = os.path.splitext(os.path.basename(path))[0]
+        with capture_draft(output_dir, "structure", key, title) as draft:
+            text = draft.remember(send_prompt(prompt, model=model))
+            if not text or not text.strip():
+                raise RuntimeError("模型没有返回内容")
+            write_file(path, text)
+            return text
 
     def _generate_arcs(self, ui):
         selected_model = ui.model # Get selected model
@@ -241,16 +252,7 @@ class StructurePipeline:
         backend_info = f"{current_backend}" if current_backend != "api" else f"api/{selected_model}"
         log_msg_prompt_source = f"(from {prompt_filepath})" if prompt_filepath else "(from memory, save failed)"
         self.app.logger.info(f"Sending prompt {log_msg_prompt_source} to LLM ({backend_info}) for character arc generation...")
-        response = send_prompt(prompt, model=selected_model)
-        
-        if not response:
-             self.app.logger.error("Failed to generate character arcs from LLM. No response received.")
-             show_error("错误", "大模型生成人物弧光失败。")
-             return
-        
-        self.app.logger.info(f"Received character arcs from LLM. Length: {len(response)} chars.")
-        # Save the response
-        write_file(output_file_path, response)
+        response = self._generate_text(output_dir, output_file_path, "人物弧光", prompt, selected_model)
         self.app.logger.info(f"Character arcs saved successfully to {output_file_path}")
 
     def _generate_faction_arcs(self, ui):
@@ -355,16 +357,7 @@ class StructurePipeline:
         backend_info = f"{current_backend}" if current_backend != "api" else f"api/{selected_model}"
         log_msg_prompt1_source = f"(from {prompt1_filepath})" if prompt1_filepath else "(from memory, save failed)"
         self.app.logger.info(f"Sending Faction Arc Generation Prompt {log_msg_prompt1_source} to LLM ({backend_info})...")
-        faction_arcs_response = send_prompt(prompt1, model=selected_model)
-        
-        if not faction_arcs_response:
-            self.app.logger.error(f"Failed to generate faction arcs from LLM ({backend_info}). No response.")
-            show_error("错误", "大模型生成势力故事弧失败。")
-            return
-        
-        self.app.logger.info(f"Received faction arcs from LLM. Length: {len(faction_arcs_response)}.")
-        # Save the faction arcs response
-        write_file(faction_arcs_output_file_path, faction_arcs_response)
+        faction_arcs_response = self._generate_text(output_dir, faction_arcs_output_file_path, "势力弧光", prompt1, selected_model)
         self.app.logger.info(f"Faction arcs content saved to {faction_arcs_output_file_path}")
 
         # --- Step 2: Reconcile Character and Faction Arcs --- 
@@ -400,16 +393,7 @@ class StructurePipeline:
         backend_info = f"{current_backend}" if current_backend != "api" else f"api/{selected_model}"
         log_msg_prompt2_source = f"(from {prompt2_filepath})" if prompt2_filepath else "(from memory, save failed)"
         self.app.logger.info(f"Sending Arc Reconciliation Prompt {log_msg_prompt2_source} to LLM ({backend_info})...")
-        reconciled_response = send_prompt(prompt2, model=selected_model)
-        
-        if not reconciled_response:
-            self.app.logger.error(f"Failed to reconcile arcs using LLM ({backend_info}). No response.")
-            show_error("错误", "大模型整合故事弧失败。")
-            return
-        
-        self.app.logger.info(f"Received reconciled arcs from LLM. Length: {len(reconciled_response)}.")
-        # Save the reconciled arcs
-        write_file(reconciled_output_file_path, reconciled_response)
+        reconciled_response = self._generate_text(output_dir, reconciled_output_file_path, "整合故事弧", prompt2, selected_model)
         self.app.logger.info(f"Reconciled story arcs content saved to {reconciled_output_file_path}")
 
     def _add_planets_to_arcs(self, ui):
@@ -513,16 +497,7 @@ class StructurePipeline:
         backend_info = f"{current_backend}" if current_backend != "api" else f"api/{selected_model}"
         log_msg_prompt_source = f"(from {prompt_filepath})" if prompt_filepath else "(from memory, save failed)"
         self.app.logger.info(f"Sending Add {location_type_name} to Arcs Prompt {log_msg_prompt_source} to LLM ({backend_info})...")
-        response = send_prompt(prompt, model=selected_model)
-        
-        if not response:
-            self.app.logger.error(f"Failed to get response from LLM ({backend_info}) when adding {location_type_name.lower()}.")
-            show_error("错误", "添加地点信息时大模型未返回内容。")
-            return
-
-        self.app.logger.info(f"Received response from LLM for adding {location_type_name.lower()}. Length: {len(response)}.")
-        # Save the response
-        write_file(output_file_path, response)
+        response = self._generate_text(output_dir, output_file_path, "融合地点与故事弧", prompt, selected_model)
         self.app.logger.info(f"Story arc with {location_type_name.lower()} saved to {output_file_path}")
 
     def improve_structure(self, ui):
@@ -562,6 +537,7 @@ class StructurePipeline:
         previous_section_content = "" # Initialize to store the output of the previous section
         previous_section_name_for_prompt = "" # Store the user-friendly name of the previous section
         section_contracts = []  # 每段的机器可读契约，最后合起来做全书校验
+        sections_to_write = {}
 
         for i, section_name in enumerate(sections_to_iterate):
             current_section_name_for_prompt = section_name # User-friendly name like "Act I: Setup"
@@ -630,6 +606,7 @@ class StructurePipeline:
             log_msg_prompt_source = f"(from {prompt_filepath})" if prompt_filepath else "(from memory, save failed)"
             self.app.logger.info(f"Sending prompt for section '{current_section_name_for_prompt}' {log_msg_prompt_source} to LLM ({backend_info})...")
             def _log_contract_retry(attempt, error, section=current_section_name_for_prompt):
+                problems.append(str(error))
                 self.app.logger.warning(
                     "Structure contract for '%s' failed validation; retry %s/%s: %s",
                     section,
@@ -638,24 +615,33 @@ class StructurePipeline:
                     error,
                 )
 
+            section_key = act_file_stem(selected_structure_name, current_section_name_for_prompt)
+            output_filename_full_path = os.path.join(output_dir, "story", "structure", section_key + ".md")
             section_index = i + 1
             orders_taken = chronology_orders_used(section_contracts)
             truths_known = truths_after(section_contracts)
+            problems = []
             try:
-                response, section_contract = generate_with_contract_retry(
-                    lambda request: send_prompt(request, model=selected_model),
-                    prompt,
-                    lambda text: extract_structure_contract(
-                        text,
-                        section_index,
-                        len(sections_to_iterate),
-                        central_conflict_schema=domain_profile.central_conflict_schema,
-                        known_orders=orders_taken,
-                        known_truths=truths_known,
-                    ),
-                    retry_limit=STRUCTURE_CONTRACT_RETRY_LIMIT,
-                    on_retry=_log_contract_retry,
-                )
+                with capture_draft(output_dir, "structure", section_key, zh_label(current_section_name_for_prompt)) as draft:
+                    try:
+                        response, section_contract = generate_with_contract_retry(
+                            lambda request: draft.remember(send_prompt(request, model=selected_model)),
+                            prompt,
+                            lambda text: extract_structure_contract(
+                                text,
+                                section_index,
+                                len(sections_to_iterate),
+                                central_conflict_schema=domain_profile.central_conflict_schema,
+                                known_orders=orders_taken,
+                                known_truths=truths_known,
+                            ),
+                            retry_limit=STRUCTURE_CONTRACT_RETRY_LIMIT,
+                            on_retry=_log_contract_retry,
+                        )
+                    except DesignContractError as exc:
+                        details = "\n".join(dict.fromkeys([str(exc), *problems]))
+                        raise DesignContractError(details, code=exc.code) from exc
+                    sections_to_write[output_filename_full_path] = response
             except DesignContractError as exc:
                 self.app.logger.error(
                     "Section '%s' rejected by its structure contract: %s",
@@ -670,23 +656,21 @@ class StructurePipeline:
 
             section_contracts.append(section_contract)
 
-            output_filename_base = act_file_stem(selected_structure_name, current_section_name_for_prompt) + ".md"
-            output_filename_full_path = os.path.join(output_dir, "story", "structure", output_filename_base)
-            write_file(output_filename_full_path, response)
-            self.app.logger.info(f"Saved details for section '{current_section_name_for_prompt}' to {output_filename_full_path}")
-
             # Update for the next iteration
             previous_section_content = response
             previous_section_name_for_prompt = current_section_name_for_prompt
 
         # 逐段校验只能保证单段自洽；悬念有没有人了结要等全部段落齐了才看得出来。
         try:
-            validate_structure_sequence(section_contracts)
+            with capture_draft(output_dir, "structure", "sequence", "全书结构检查"):
+                validate_structure_sequence(section_contracts)
         except DesignContractError as exc:
             self.app.logger.error("Whole-story structure contract is inconsistent: %s", exc)
             show_error("全书结构不自洽", str(exc))
             return
 
+        for path, content in sections_to_write.items():
+            write_file(path, content)
         write_json(
             os.path.join(output_dir, "story", "structure", "structure_contract.json"),
             {"sections": section_contracts},
@@ -812,17 +796,7 @@ class StructurePipeline:
         log_msg_prompt_source = f"(from {prompt_filepath})" if prompt_filepath else "(from memory, save failed)"
         self.app.logger.info(f"Sending Short Story Plot Outline Prompt {log_msg_prompt_source} to LLM ({backend_info})...")
         
-        response = send_prompt(prompt, model=selected_model)
-
-        if not response:
-            self.app.logger.error(f"Failed to generate short story plot from LLM ({backend_info}). No response.")
-            show_error("错误", "大模型生成短篇情节失败。")
-            return
-        
-        self.app.logger.info(f"Received short story plot from LLM. Length: {len(response)} chars.")
-        
         output_filename_base = f"plot_short_story_{safe_structure_name_for_file}.md"
         output_filename_full_path = os.path.join(output_dir, "story", "structure", output_filename_base)
-        
-        write_file(output_filename_full_path, response)
+        response = self._generate_text(output_dir, output_filename_full_path, "短篇情节", prompt, selected_model)
         self.app.logger.info(f"Short story plot saved successfully to {output_filename_full_path}")

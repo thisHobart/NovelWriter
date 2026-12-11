@@ -86,6 +86,10 @@ class LorePipeline:
     def _publish(self, ui, files):
         repo = LoreRepository(ui.output_dir)
         review = ui.extras.get("active_lore_review")
+        if review and review.outcome and review.outcome["status"] in {"needs_changes", "unchecked"}:
+            # The review already persisted the candidate. Adoption can happen
+            # explicitly in the draft editor after the author checks the result.
+            return
         try:
             ui.progress("正在保存" + LABELS.get(review.kind, "设定") if review else "正在保存设定", -1)
         except GenerationCancelled:

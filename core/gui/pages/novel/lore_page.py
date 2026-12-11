@@ -50,6 +50,7 @@ from core.generation.lore_run import (
 from core.generation.story_ledger import source_hash
 from core.gui import theme
 from core.gui.pages.novel.inspector import StepButton
+from core.gui.pages.novel.generated_draft import version_tabs
 from core.gui.pages.novel.lore_editor import ROLE_LABELS, LoreEditor
 from core.gui.pages.novel.lore_results import GenerationDraftEditor, result_details, result_status
 from core.gui.pages.novel.services import artifacts
@@ -315,7 +316,8 @@ class LorePage(StagePage):
 
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
-        container.body.addWidget(self.tabs)
+        self.versions = version_tabs(self.tabs, QWidget())
+        container.body.addWidget(self.versions)
         self.set_left(container)
 
     # ---------------------------------------------------------------- 撤回
@@ -550,7 +552,7 @@ class LorePage(StagePage):
         return label
 
     def _generation_results_tab(self):
-        """每份产物只摆最新一张卡，按钮按状态出现；更早的记录收在卡片底部。"""
+        """每份产物只展示最近一次 AI 生成结果。"""
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         page = QWidget()
@@ -559,23 +561,36 @@ class LorePage(StagePage):
         layout.setSpacing(12)
         self.result_buttons = []
         receipts = [r for r in list_receipts(self.output_dir) if r["kind"] in LABELS]
-        for receipt, earlier in latest_by_product(receipts):
+        for receipt, _ in latest_by_product(receipts):
             edited = edited_after_save(self.output_dir, receipt)
             attention = needs_attention(self.output_dir, receipt)
             has_notes = bool(receipt.get("notes")) and not receipt.get("reverted")
             # 卡上只有标题时不留正文边距，已完成的几份排得紧一些。
-            padding = (20, 18, 20, 20) if attention or has_notes or earlier else (20, 0, 20, 0)
+            candidate = (receipt.get("candidate") or "").strip()
+            padding = (20, 18, 20, 20) if attention or has_notes or candidate else (20, 0, 20, 0)
             card = Card(self._result_title(receipt) + " · " + result_status(receipt, edited), padding=padding)
             card.setToolTip(result_details(receipt))
             if attention:
-                problems = "\n".join(display_message(issue) for issue in receipt.get("issues", []))
-                if receipt.get("disposition") != "current":
-                    # 没采用的那份：标题已说明原因，读取报错原文只放在悬停提示里。
-                    kept = QLabel("当前设定没有被替换；返回的原文保留着，可以让 AI 再修一次，或自己改成能读的内容后采用。")
+                issues = receipt.get("issues", [])
+                problems = "\n".join(issues if receipt.get("exit_reason") == "execution_error"
+                                     else (display_message(issue) for issue in issues))
+                if receipt.get("status") == "failed":
+                    if (receipt.get("candidate") or "").strip():
+                        message = "已保留本次返回的原文，可打开「编辑原文」查看。"
+                    else:
+                        message = "本次生成没有可显示的原文。"
+                    if problems:
+                        message += "\n" + problems
+                    failure = QLabel(message)
+                    failure.setTextFormat(Qt.PlainText)
+                    failure.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                    failure.setWordWrap(True)
+                    card.body.addWidget(failure)
+                elif receipt.get("disposition") != "current":
+                    kept = QLabel(problems or "当前设定没有被替换。")
+                    kept.setTextFormat(Qt.PlainText)
                     kept.setWordWrap(True)
                     card.body.addWidget(kept)
-                    if problems:
-                        card.setToolTip(result_details(receipt) + "\n" + problems)
                 elif problems:
                     issues = QLabel(problems)
                     issues.setWordWrap(True)
@@ -586,9 +601,14 @@ class LorePage(StagePage):
                 notes.setWordWrap(True)
                 notes.setObjectName("Tertiary")
                 card.body.addWidget(notes)
-            if earlier:
-                card.body.addWidget(self._earlier_results(earlier))
+            if candidate:
+                raw = read_only_text("", serif=True)
+                raw.setPlainText(candidate)
+                raw.setMinimumHeight(150)
+                card.body.addWidget(raw)
             layout.addWidget(card)
+        if not receipts:
+            layout.addWidget(hint_label("尚无 AI 生成稿。"))
         layout.addStretch(1)
         scroll.setWidget(page)
         return scroll
@@ -641,7 +661,7 @@ class LorePage(StagePage):
             use.setToolTip(self._use_as_is_tip(receipt, self._step_calls(artifacts.characters(self.output_dir))))
             use.clicked.connect(lambda checked=False: self._use_as_is(receipt))
             buttons.append(use)
-        if receipt.get("status") != "failed":
+        if receipt.get("status") != "failed" or (receipt.get("candidate") or "").strip():
             edit = secondary_button("编辑" if receipt.get("disposition") == "current" else "编辑原文")
             edit.clicked.connect(lambda checked=False: self._edit_generation_result(identity))
             buttons.append(edit)
@@ -651,20 +671,6 @@ class LorePage(StagePage):
             self.result_buttons.append(button)
         row.addStretch(1)
         return row
-
-    def _earlier_results(self, earlier) -> QWidget:
-        box = QWidget()
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(0, 4, 0, 0)
-        toggle = secondary_button(f"更早的记录（{len(earlier)}）")
-        toggle.setCheckable(True)
-        lines = QLabel("\n".join(f"{_clock(r.get('created_at'))}　{result_status(r)}" for r in earlier))
-        lines.setObjectName("Tertiary")
-        lines.hide()
-        toggle.toggled.connect(lines.setVisible)
-        layout.addWidget(toggle, 0, Qt.AlignLeft)
-        layout.addWidget(lines)
-        return box
 
     def _edit_generation_result(self, identity):
         if self.generation_busy or not self.resolve_draft():
@@ -693,14 +699,18 @@ class LorePage(StagePage):
     def _show_generation_result(self, _=None):
         self.refresh()
         self.artifacts_changed.emit()
-        # 只有需要作者处理时才切到「生成结果」；其余时候留在原来那一页。
+        # 只有需要作者处理时才切到「AI 生成稿」；其余时候留在原来那一页。
         if attention_receipts(self.output_dir):
-            self._open_tab("生成结果")
+            self._open_tab("AI 生成稿")
 
     def _open_tab(self, name) -> None:
+        if name == "AI 生成稿":
+            self.versions.setCurrentIndex(1)
+            return
         for index in range(self.tabs.count()):
             if self.tabs.tabText(index).split(" ")[0] == name:
                 self.tabs.setCurrentIndex(index)
+                self.versions.setCurrentIndex(0)
 
     # ---------------------------------------------------------------- 状态说明
     def _primary_clicked(self) -> None:
@@ -775,8 +785,8 @@ class LorePage(StagePage):
                     if self._failed_twice(receipt, receipts):
                         text += "检查可能判严了，内容可以用就点「就用现在的，继续生成」。"
             else:
-                primary = (f"去处理（{len(attention)} 份）", lambda: self._open_tab("生成结果"),
-                           "在「生成结果」里逐份处理")
+                primary = (f"去处理（{len(attention)} 份）", lambda: self._open_tab("AI 生成稿"),
+                           "在「AI 生成稿」里逐份处理")
             # 整段生成停在半路时，后面几项可能还没有，不给「下一步」。
             self._set_status(text, primary, next_step=self._ready and not stopped, side=side)
             return
@@ -808,7 +818,7 @@ class LorePage(StagePage):
             parts.append(f"{len(backgrounds)} 份人物背景")
         text = "世界设定已就绪：" + " · ".join(parts) + "。"
         if notes:
-            text += f"有 {notes} 条检查备注，在「生成结果」里。"
+            text += f"有 {notes} 条检查备注，在「AI 生成稿」里。"
         self._set_status(text)
 
     # ---------------------------------------------------------------- 右侧
@@ -964,8 +974,14 @@ class LorePage(StagePage):
         review = self._review_tab()
         if review is not None:
             self.tabs.addTab(review, "待核对")
-        if receipts:
-            self.tabs.addTab(self._generation_results_tab(), "生成结果")
+        if not self.tabs.count():
+            self.tabs.addTab(hint_label("尚无当前内容。"), "世界设定")
+        active_version = self.versions.currentIndex()
+        previous_generated = self.versions.widget(1)
+        self.versions.removeTab(1)
+        previous_generated.deleteLater()
+        self.versions.addTab(self._generation_results_tab(), "AI 生成稿")
+        self.versions.setCurrentIndex(active_version)
         for index in range(self.tabs.count()):
             if self.tabs.tabText(index).split(" ")[0] == previous:
                 self.tabs.setCurrentIndex(index)

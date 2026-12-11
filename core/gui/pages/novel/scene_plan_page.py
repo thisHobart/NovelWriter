@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.gui import icons, theme
+from core.generation.latest_draft import read_drafts
+from core.gui.pages.novel.generated_draft import draft_panel, fill_draft, version_tabs
 from core.gui.pages.novel.lore_page import read_only_text
 from core.gui.pages.novel.stage_base import StagePage
 from core.gui.pages.novel.services import artifacts
@@ -51,7 +53,7 @@ class ScenePlanPage(StagePage):
     # ---------------------------------------------------------------- 左侧
     def _build_left(self) -> None:
         self.stack = QStackedWidget()
-        self.stack.addWidget(self._build_blocked_view())
+        self.stack.addWidget(version_tabs(self._build_blocked_view(), hint_label("尚无 AI 生成稿。")))
         self.stack.addWidget(self._build_plans_view())
         self.set_left(self.stack)
 
@@ -140,7 +142,11 @@ class ScenePlanPage(StagePage):
         # 不能沿用检查器控件的 13px 紧凑字号。
         self.plan_view = read_only_text("", serif=True)
         right_layout.addWidget(self.plan_view)
-        splitter.addWidget(right)
+        generated, self._draft_layout = draft_panel()
+        self.versions = version_tabs(right, generated)
+        self._plan_rows = []
+        self._plan_keys = []
+        splitter.addWidget(self.versions)
         splitter.setStretchFactor(1, 1)
 
         card.body.addWidget(splitter)
@@ -199,12 +205,15 @@ class ScenePlanPage(StagePage):
         )
 
     def _on_plan_selected(self, row: int) -> None:
-        if 0 <= row < len(self._plans):
-            plan = self._plans[row]
-            self.plan_view.setProperty("revisionSource", plan.path if plan.path.endswith(".md") else None)
-            self.plan_view.set_markdown(plan.text or "（该文件为空）")
+        plan, draft = self._plan_rows[row] if 0 <= row < len(self._plan_rows) else (None, None)
+        self.plan_view.setProperty("revisionSource", plan.path if plan and plan.path.endswith(".md") else None)
+        self.plan_view.set_markdown(plan.text if plan and plan.text.strip() else "尚无当前内容。")
+        self.clear_layout(self._draft_layout)
+        if draft:
+            fill_draft(self._draft_layout, draft)
         else:
-            self.plan_view.setProperty("revisionSource", None)
+            self._draft_layout.addWidget(hint_label("尚无 AI 生成稿。"))
+        self.versions.setCurrentIndex(1 if draft and not plan else 0)
 
     # ---------------------------------------------------------------- 刷新
     def _dependency_rows(self):
@@ -218,6 +227,20 @@ class ScenePlanPage(StagePage):
         lore_files, acts, filled = self._dependency_rows()
         self._plans = artifacts.scene_plans(self.output_dir)
         outlines = artifacts.chapter_outlines(self.output_dir)
+        drafts = read_drafts(self.output_dir, "scenes")
+        if "sequence" in drafts and not drafts["sequence"].error:
+            del drafts["sequence"]
+        plan_by_key = {}
+        for plan in self._plans:
+            chapter = artifacts._chapter_number(plan.key)
+            key = str(chapter or 1) if chapter or "short_story" in plan.key else plan.key
+            plan_by_key[key] = plan
+        plan_by_key.update(("outline:" + outline.key, outline) for outline in outlines)
+        row = self.plan_list.currentRow()
+        selected = self._plan_keys[row] if 0 <= row < len(self._plan_keys) else None
+        version = self.versions.currentIndex()
+        self._plan_keys = list(dict.fromkeys([*plan_by_key, *drafts]))
+        self._plan_rows = [(plan_by_key.get(key), drafts.get(key)) for key in self._plan_keys]
 
         blocked = (lore_files == 0) or (not acts) or (len(filled) < len(acts))
 
@@ -283,15 +306,21 @@ class ScenePlanPage(StagePage):
         )
 
         # --- 视图切换 ---
-        if blocked and not self._plans:
+        if blocked and not self._plan_rows:
             self.stack.setCurrentIndex(0)
         else:
             self.stack.setCurrentIndex(1)
             self.plan_list.set_items([
-                (plan.title, plan.updated, "done" if plan.text.strip() else "todo", plan.path)
-                for plan in self._plans
+                (draft.title if draft else plan.title,
+                 "生成稿待处理" if draft and draft.error else plan.updated if plan else "",
+                 "review" if draft and draft.error else "done" if plan and plan.text.strip() else "todo",
+                 plan.path if plan else "")
+                for plan, draft in self._plan_rows
             ])
-            if self._plans and self.plan_list.currentRow() < 0:
+            if selected in self._plan_keys:
+                self.plan_list.setCurrentRow(self._plan_keys.index(selected))
+                self.versions.setCurrentIndex(version)
+            elif self._plan_rows:
                 self.plan_list.setCurrentRow(0)
 
         # --- 检查器 ---

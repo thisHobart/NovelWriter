@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.gui import icons, theme
+from core.generation.latest_draft import read_drafts
+from core.gui.pages.novel.generated_draft import draft_panel, fill_draft, version_tabs
 from core.gui.pages.novel.lore_page import read_only_text
 from core.gui.pages.novel.stage_base import StagePage
 from core.gui.pages.novel.services import artifacts
@@ -151,7 +153,12 @@ class StructurePage(StagePage):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(holder)
-        card.body.addWidget(scroll)
+        generated = QScrollArea()
+        generated.setWidgetResizable(True)
+        panel, self._drafts_layout = draft_panel()
+        generated.setWidget(panel)
+        self.versions = version_tabs(scroll, generated)
+        card.body.addWidget(self.versions)
         self.set_left(card)
 
     # ---------------------------------------------------------------- 右侧
@@ -212,6 +219,17 @@ class StructurePage(StagePage):
     def refresh(self) -> None:
         acts, arcs = self._split_sections()
         self.clear_layout(self._sections_layout)
+        self.clear_layout(self._drafts_layout)
+        drafts = read_drafts(self.output_dir, "structure")
+        if not drafts:
+            self._drafts_layout.addWidget(hint_label("尚无 AI 生成稿。"))
+        for draft in sorted(drafts.values(), key=lambda item: (not bool(item.error), item.title)):
+            if draft.key == "sequence" and not draft.error:
+                continue
+            card = Card(draft.title)
+            fill_draft(card.body, draft)
+            self._drafts_layout.addWidget(card)
+        self._drafts_layout.addStretch(1)
 
         if not acts:
             self._sections_layout.addWidget(

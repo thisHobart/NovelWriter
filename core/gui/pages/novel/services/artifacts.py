@@ -268,12 +268,15 @@ def _chapter_sort_key(name: str) -> tuple[bool, int, str]:
 
 def scene_plans(output_dir: str) -> List[Section]:
     base = os.path.join(output_dir, SCENE_PLANS_DIR)
-    names = [n for n in _listdir(base) if n.endswith((".md", ".json"))]
-    names.sort(key=_chapter_sort_key)
+    paths = [os.path.join(base, name) for name in _listdir(base) if name.endswith((".md", ".json"))]
+    planning = os.path.join(output_dir, PLANNING_DIR)
+    paths.extend(os.path.join(planning, name) for name in _listdir(planning, ".md")
+                 if name.startswith("scenes_short_story_"))
+    paths.sort(key=_chapter_sort_key)
     result = []
-    for name in names:
-        path = os.path.join(base, name)
-        number = _chapter_number(name)
+    for path in paths:
+        name = os.path.basename(path)
+        number = _chapter_number(name) or (1 if name.startswith("scenes_short_story_") else 0)
         title = f"第 {number} 章场景" if number else _pretty_section(name)
         result.append(Section(os.path.splitext(name)[0], title, path,
                               _read_text(path), _mtime_label(path)))
