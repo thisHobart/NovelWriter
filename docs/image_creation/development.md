@@ -44,8 +44,9 @@
 | 切换模式后底图与预期不同 | [ImageWorkspace](../../core/gui/pages/image_creation/workspace.py) 的 `begin_edit`、`open_picture`、`continue_edit` | 分清当前预览的 `selected` 与下一次提交的 `base`。已有底图或参考图时切模式保留输入。点「继续修改」才会主动替换底图并清空参考图和修改要求 |
 | 数量、添加位置或缩略图编号有误 | `refresh_inputs`、[PictureGrid.populate](../../core/gui/pages/image_creation/widgets.py) | 按底图与参考图生成三列网格。空底图时首格为「＋」，已有底图且未满额时末格为「＋」。计数不含添加格。每个图片控件按从 1 开始的位置传递编号 |
 | 选择文件与拖入文件的行为不同 | `choose_pictures`、`PictureGrid.dropEvent` → `add_pictures` | 文件选择和本地文件拖入沿用同一导入逻辑。先检查整批上限和可读性，再补入底图、追加参考图。拖入使用复制操作，不移动原文件 |
-| 点击缩略图和编号时操作混淆 | `preview_input`、`insert_reference`、`select_result` | 缩略图只切换右侧预览，清除当前结果选择。编号按钮在修改要求的当前光标处插入 `<Picture N>` 并将焦点交还编辑框。「×」只移除对应位置的图片 |
-| 删除后提示词引用错图 | `remove_picture`、`warn_if_referenced`、`dismiss_warning` | 删除中间参考图后重建位置编号，检查受影响的所有引用。若预览图仍在，更新其位置标记。修改要求发生文字变化会解除提醒，程序不会自动改写编号 |
+| 点击缩略图和编号时操作混淆 | `preview_input`、`insert_reference`、`select_result` | 缩略图打开独立查看器。只有选中生成结果时才将结果交给右侧预览。编号按钮插入 `<Picture N>` 并将焦点交还编辑框。「×」只移除对应位置的图片 |
+| 大图比例或拖动范围异常 | [ImageViewer 与 ImageCanvas](../../core/gui/pages/image_creation/viewer.py)、`zoom_result` | 缩放按物理像素计算，拖动坐标按 Qt 逻辑像素计算。窗口大小变化后重新计算适应比例或约束偏移。独立查看器不写入结果区的对比分隔位置 |
+| 删除后提示词引用错图 | `remove_picture`、`warn_if_referenced`、`dismiss_warning` | 删除中间参考图后重建位置编号，检查受影响的所有引用。修改要求发生文字变化会解除提醒，程序不会自动改写编号 |
 | 界面编号正确但提交顺序异常 | `start` → [ImageService.run](../../core/image_creation/service.py) → [workflow.build](../../core/image_creation/workflow.py) | 文生图提交空序列。编辑时先底图、后参考图，上传后按返回的文件名绑定到节点 30。对照「查看参数」中的图片顺序和实际请求 |
 
 ### 2.2 交互回归
@@ -58,8 +59,12 @@
 
 | 用例 | 应观察到的行为 |
 |---|---|
-| `test_local_inputs_and_reference_order` | 点「＋」选择底图和多张参考图。点第二张的「×」，原第三张成为 `picture2`，右侧预览编号同步更新。取消编号确认或缺少底图时均不发送请求 |
-| `test_preview_and_insert_are_separate` | 点击缩略图只预览，点击编号在句中插入正确引用。移除正在预览的参考图后回到底图，仍可切回创作结果 |
+| `test_local_inputs_and_reference_order` | 点「＋」选择底图和多张参考图。点第二张的「×」，原第三张成为 `picture2`，右侧仍为空。取消编号确认或缺少底图时均不发送请求 |
+| `test_input_viewer_does_not_create_result` | 仅添加输入时不弹窗。点底图缩略图才打开查看器，关闭后仍没有结果 |
+| `test_preview_and_insert_are_separate` | 输入图在独立查看器显示。点击编号在句中插入正确引用。替换、移除和查看输入后，结果图、版本号与另存按钮保持原状态 |
+| `test_viewer_preserves_comparison_and_save_target` | 正在对比时更换底图、查看输入图与结果，原来的分隔位置和实际另存对象均不变 |
+| `test_image_viewer_fit_zoom_and_drag` | 检查完整适应、1:1 物理像素、滚轮锚点、拖动和按钮缩放 |
+| `test_seed_stays_fixed_until_random_is_enabled` | 默认不勾选「每次随机」。核对生成和继续修改提交的种子相同，点击「换一个」只更新一次，取消随机后保留当前值 |
 | `test_drop_inputs_and_limits` | 用 Qt 拖放事件验证本地多图、非本地链接、损坏图片、整批超限、满额、补选底图及第 10 张的引用 |
 | `test_multi_picture_submission_in_input_order` | 对照上传字节与底图、参考图顺序。切回「图片生成」后不再次上传这些图片 |
 | `test_generate_edit_continue_and_save_selected` | 连续编辑使用上一轮完整图片。浏览旧结果不改变底图，另存写出选中结果 |

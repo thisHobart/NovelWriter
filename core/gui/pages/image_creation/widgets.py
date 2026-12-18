@@ -32,7 +32,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QToolButton,
     QVBoxLayout,
@@ -276,6 +275,8 @@ def details(parent: QWidget, title: str, text: str) -> None:
 class Preview(QWidget):
     """Fit without cropping. While comparing, drag to reveal the original."""
 
+    zoom_requested = Signal()
+
     def __init__(self) -> None:
         super().__init__()
         self.image = QPixmap()
@@ -295,24 +296,9 @@ class Preview(QWidget):
         self.setCursor(Qt.SplitHCursor if original else Qt.ArrowCursor)
         self.update()
 
-    def zoom(self) -> None:
-        if self.image.isNull():
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("原图预览 · 100%")
-        dialog.resize(1000, 700)
-        layout = QVBoxLayout(dialog)
-        scroll = QScrollArea()
-        scroll.setAlignment(Qt.AlignCenter)
-        view = QLabel()
-        view.setPixmap(self.image)
-        view.adjustSize()
-        scroll.setWidget(view)
-        layout.addWidget(scroll)
-        dialog.exec()
-
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
-        self.zoom()
+        if not self.image.isNull() and event.button() == Qt.LeftButton:
+            self.zoom_requested.emit()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if not self.original.isNull():
@@ -342,7 +328,7 @@ class Preview(QWidget):
             painter.drawPixmap(center.x()-24, center.y()-55, icons.pixmap("image", theme.INK_400, 48))
             painter.setPen(QColor(theme.INK_600))
             painter.drawText(self.rect().translated(0, 19), Qt.AlignCenter,
-                             "填写画面描述生成图片，或打开本地图片开始编辑")
+                             "生成的图片将在这里显示")
         else:
             def fit(image: QPixmap) -> None:
                 target = QRect()

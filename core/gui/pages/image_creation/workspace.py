@@ -44,6 +44,7 @@ from core.image_creation.service import (
 )
 from core.image_creation.workflow import MAX_IMAGES, PICTURE, RATIOS
 
+from .viewer import ImageViewer
 from .widgets import (
     ConfigDialog,
     PictureGrid,
@@ -94,7 +95,6 @@ class ImageWorkspace(QWidget):
         self.runner.progress.connect(self.update_progress)
         self.base: Picture | None = None
         self.refs: list[Picture] = []
-        self.input_preview: int | None = None
         self.results: list[Job] = []
         self.last: Job | None = None
         self.pending: list[Job] = []
@@ -243,7 +243,6 @@ class ImageWorkspace(QWidget):
         self.shuffle = action("换一个", self.shuffle_seed, "refresh")
         self.random.toggled.connect(self.seed.setDisabled)
         self.random.toggled.connect(self.shuffle.setDisabled)
-        self.random.setChecked(True)
         box.addLayout(row(label("随机种子"), None, self.random))
         box.addLayout(row(self.seed, self.shuffle))
         self.run_button = action("生成图片", self.start, "spark", primary=True)
@@ -268,7 +267,8 @@ class ImageWorkspace(QWidget):
         self.compare.setProperty("imageChoice", True)
         self.compare.setMinimumWidth(72)
         self.preview = Preview()
-        self.zoom = action("放大", self.preview.zoom, quiet=True)
+        self.preview.zoom_requested.connect(self.zoom_result)
+        self.zoom = action("放大", self.zoom_result, quiet=True)
         self.query = action("查询原任务", self.resume, "refresh")
         self.query.hide()
         self.recovery = QComboBox()
@@ -285,7 +285,7 @@ class ImageWorkspace(QWidget):
         layout.addLayout(row(self.info, None, self.location, self.use, self.save))
         self.history = strip(QSize(124, 74))
         self.history.currentRowChanged.connect(self.select_result)
-        self.history.itemDoubleClicked.connect(lambda _: self.preview.zoom())
+        self.history.itemDoubleClicked.connect(lambda _: self.zoom_result())
         self.total = label("", "Secondary")
         self.parameters = action("查看参数", self.show_parameters, "doc", quiet=True)
         layout.addLayout(row(label("创作记录", "CardTitle"), self.total, None, self.parameters,
@@ -346,14 +346,14 @@ class ImageWorkspace(QWidget):
 
     def preview_input(self, number: int) -> None:
         picture = self.base if number == 1 else self.refs[number - 2]
-        self.history.setCurrentRow(-1)
-        self.history.clearSelection()
-        self.input_preview = number if picture else None
-        self.preview.show_picture(picture)
-        self.version.setText(f"picture{number}" if picture else "")
-        kind = "底图" if number == 1 else "参考图"
-        self.info.setText(f"{picture.width} × {picture.height} · {kind}" if picture else "")
-        self.select_result()
+        if picture is not None:
+            kind = "底图" if number == 1 else "参考图"
+            ImageViewer(self, pixmap(picture), kind, f"picture{number}").showFullScreen()
+
+    def zoom_result(self) -> None:
+        if self.selected and not self.preview.image.isNull():
+            version = f"V{len(self.results)-self.history.currentRow():02}"
+            ImageViewer(self, self.preview.image, "生成结果", version).showFullScreen()
 
     def insert_reference(self, number: int) -> None:
         cursor = self.instruction.textCursor()
@@ -401,7 +401,6 @@ class ImageWorkspace(QWidget):
         self.refs.extend(added)
         if fill_base:
             self.set_mode(True)
-            self.preview_input(1)
         else:
             self.refresh_inputs()
 
@@ -413,11 +412,6 @@ class ImageWorkspace(QWidget):
             self.warn_if_referenced(*range(number, len(self.refs) + 2))
             self.refs.pop(number - 2)
         self.refresh_inputs()
-        if self.input_preview == number:
-            self.preview_input(1)
-        elif self.input_preview and 1 < number < self.input_preview:
-            self.input_preview -= 1
-            self.version.setText(f"picture{self.input_preview}")
 
     @property
     def selected(self) -> Job | None:
@@ -427,7 +421,7 @@ class ImageWorkspace(QWidget):
     def select_result(self) -> None:
         job = self.selected
         self.compare.setChecked(False)
-        self.preview.compare(None)
+        self.preview.show_picture(job.result if job else None)
         self.compare.setEnabled(bool(job and job.inputs.pictures))
         self.use.setEnabled(bool(job) and not self.busy)
         self.save.setEnabled(bool(job))
@@ -435,11 +429,12 @@ class ImageWorkspace(QWidget):
         self.location.setVisible(bool(job and job.saved))
         self.total.setText(str(len(self.results)))
         if job and job.result:
-            self.input_preview = None
-            self.preview.show_picture(job.result)
             self.version.setText(f"V{len(self.results)-self.history.currentRow():02}")
             self.info.setText(f"{job.result.width} × {job.result.height}   ·   {job.inputs.ratio}"
                               f"   ·   {job.inputs.mp} MP   ·   种子 {job.inputs.seed}")
+        else:
+            self.version.clear()
+            self.info.clear()
         self.zoom.setEnabled(not self.preview.image.isNull())
 
     def toggle_compare(self, checked: bool) -> None:

@@ -17,7 +17,7 @@ from PySide6.QtCore import (
     Qt,
     QUrl,
 )
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from core.common.cancellation import CancelToken, GenerationCancelled
 from core.gui.main_window import MainWindow
 from core.gui.pages.image_creation import workspace
+from core.gui.pages.image_creation.viewer import ImageViewer
 from core.image_creation import workflow
 from core.image_creation.service import (
     DEFAULT_URL,
@@ -259,10 +260,10 @@ def test_local_inputs_and_reference_order(studio, tmp_path, monkeypatch):
         "picture1", "picture2", "picture3"
     ]
     page.instruction.setPlainText("参考 <Picture 2>")
-    input_button(page, 3, "PictureThumbnail").click()
     input_button(page, 2, "PictureRemove").click()
     assert input_button(page, 2, "PictureLink").text() == "picture2"
-    assert page.version.text() == "picture2"
+    assert page.preview.image.isNull() and not page.zoom.isEnabled()
+    assert not page.version.text() and not page.info.text()
     assert page.renumbered and page.refs[0].data == server.results[-1]
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
     page.run_button.click()
@@ -274,29 +275,126 @@ def test_local_inputs_and_reference_order(studio, tmp_path, monkeypatch):
     assert not server.calls and (tmp_path / "图片 0.png").read_bytes() == server.results[0]
 
 
-def test_preview_and_insert_are_separate(studio, tmp_path):
+@pytest.fixture
+def viewers(monkeypatch):
+    opened = []
+
+    def show_hidden(dialog):
+        dialog.setAttribute(Qt.WA_DontShowOnScreen)
+        dialog.resize(820, 600)
+        dialog.show()
+        opened.append(dialog)
+
+    monkeypatch.setattr(ImageViewer, "showFullScreen", show_hidden)
+    return opened
+
+
+def test_input_viewer_does_not_create_result(studio, tmp_path, viewers):
+    page, server = studio
+    page.add_pictures(local_files(tmp_path, server.results[:1]))
+    assert not viewers and not page.history.count() and not page.zoom.isEnabled()
+    input_button(page, 1, "PictureThumbnail").click()
+    assert viewers[-1].windowTitle() == "底图 · picture1"
+    viewers[-1].close_button.click()
+    assert not viewers[-1].isVisible()
+    assert page.preview.image.isNull() and not page.save.isEnabled()
+    assert page.selected is None and not server.calls
+
+
+def test_preview_and_insert_are_separate(studio, tmp_path, viewers):
     page, server = studio
     page.description.setPlainText("文字生成")
     page.start()
     wait(page)
-    page.add_pictures(local_files(tmp_path, server.results))
-    page.history.setCurrentRow(0)
+    selected = page.selected
+    files = local_files(tmp_path, server.results)
+    page.add_pictures(files)
+    assert page.selected is selected and not viewers
     page.instruction.setPlainText("把改成红色")
     cursor = page.instruction.textCursor()
     cursor.setPosition(1)
     page.instruction.setTextCursor(cursor)
     QTest.mouseClick(input_button(page, 2, "PictureThumbnail"), Qt.LeftButton)
-    assert page.preview.image.toImage().pixel(0, 0) == QImage.fromData(server.results[1]).pixel(0, 0)
-    assert page.instruction.toPlainText() == "把改成红色" and page.version.text() == "picture2"
-    assert page.base.data == server.results[0] and not page.save.isEnabled()
+    dialog = viewers[-1]
+    assert dialog.windowTitle() == "参考图 · picture2"
+    assert dialog.canvas.image.toImage().pixel(0, 0) == QImage.fromData(server.results[1]).pixel(0, 0)
+    QTest.keyClick(dialog, Qt.Key_Escape)
+    assert not dialog.isVisible()
+    assert page.preview.image.toImage().pixel(0, 0) == QImage.fromData(server.results[0]).pixel(0, 0)
+    assert page.instruction.toPlainText() == "把改成红色" and page.version.text() == "V01"
+    assert page.base.data == server.results[0] and page.save.isEnabled()
     QTest.mouseClick(input_button(page, 1, "PictureLink"), Qt.LeftButton)
     assert page.instruction.toPlainText() == "把<Picture 1>改成红色"
     assert page.instruction.textCursor().position() == len("把<Picture 1>")
-    assert page.version.text() == "picture2"
+    assert len(viewers) == 1
     input_button(page, 2, "PictureRemove").click()
-    assert page.version.text() == "picture1"
-    page.history.setCurrentRow(0)
+    page.add_pictures(files[2:], replace_base=True)
+    assert page.version.text() == "V01" and page.selected is selected
+    page.zoom.click()
+    assert viewers[-1].windowTitle() == "生成结果 · V01"
+    viewers[-1].close()
     assert page.save.isEnabled() and len(server.submissions) == 1
+
+
+def test_viewer_preserves_comparison_and_save_target(studio, tmp_path, viewers, monkeypatch):
+    page, server = studio
+    files = local_files(tmp_path, server.results)
+    page.add_pictures(files[1:])
+    page.instruction.setPlainText("修改背景")
+    page.start()
+    wait(page)
+    page.compare.click()
+    page.preview.fraction = 0.35
+    page.add_pictures(files[2:], replace_base=True)
+    input_button(page, 1, "PictureThumbnail").click()
+    viewers[-1].close()
+    assert page.compare.isChecked() and page.preview.fraction == 0.35
+    assert page.preview.original.toImage().pixel(0, 0) == QImage.fromData(server.results[1]).pixel(0, 0)
+    QTest.mouseDClick(page.preview, Qt.LeftButton)
+    assert viewers[-1].windowTitle() == "生成结果 · V01"
+    viewers[-1].close()
+    dest = tmp_path / "export.png"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(dest), ""))
+    page.save.click()
+    assert dest.read_bytes() == server.results[0]
+
+
+def test_image_viewer_fit_zoom_and_drag(studio, viewers):
+    page, _ = studio
+    image = QPixmap(2400, 1800)
+    image.fill(Qt.blue)
+    viewer = ImageViewer(page, image, "底图", "picture1")
+    viewer.showFullScreen()
+    canvas = viewer.canvas
+    assert canvas.fitting and canvas.zoom < 1
+    assert canvas.width() >= canvas.image_rect().width()
+    assert canvas.height() >= canvas.image_rect().height()
+    QTest.mouseDClick(canvas, Qt.LeftButton)
+    assert canvas.zoom == 1 and viewer.percent.text() == "100%"
+    assert canvas.image_rect().width() * canvas.devicePixelRatioF() == pytest.approx(image.width())
+    anchor = QPoint(250, 190)
+    before = canvas.image_rect()
+    event = QWheelEvent(QPointF(anchor), QPointF(anchor), QPoint(), QPoint(0, 120),
+                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(canvas, event)
+    after = canvas.image_rect()
+    assert canvas.zoom == 1.25
+    assert (anchor.x()-before.x()) / before.width() == pytest.approx(
+        (anchor.x()-after.x()) / after.width())
+    QTest.mousePress(canvas, Qt.LeftButton, pos=anchor)
+    QTest.mouseMove(canvas, anchor + QPoint(30, 20))
+    QTest.mouseRelease(canvas, Qt.LeftButton, pos=anchor + QPoint(30, 20))
+    assert canvas.image_rect().x() == pytest.approx(after.x() + 30)
+    QTest.mouseDClick(canvas, Qt.LeftButton)
+    assert canvas.fitting and canvas.offset.isNull()
+    viewer.actual.click()
+    viewer.plus.click()
+    assert viewer.percent.text() == "125%"
+    viewer.minus.click()
+    assert viewer.percent.text() == "100%"
+    viewer.fit_button.click()
+    assert canvas.fitting
+    viewer.close()
 
 
 def drop_urls(page, urls):
@@ -322,6 +420,7 @@ def test_drop_inputs_and_limits(studio, tmp_path):
     urls = [QUrl.fromLocalFile(p) for p in files]
     assert not drop_urls(page, [QUrl("https://example.com/photo.png")])
     assert drop_urls(page, urls[:2])
+    assert page.preview.image.isNull() and page.selected is None
     assert page.base.data == server.results[0] and page.refs[0].data == server.results[1]
     bad = tmp_path / "bad.png"
     bad.write_bytes(b"bad")
@@ -387,13 +486,38 @@ def test_failed_save_retains_result_and_never_regenerates(studio, tmp_path, monk
     assert dest.read_bytes() == server.results[0] and len(server.submissions) == 1
 
 
+def test_seed_stays_fixed_until_random_is_enabled(studio, monkeypatch):
+    page, server = studio
+    assert not page.random.isChecked() and page.seed.isEnabled() and page.shuffle.isEnabled()
+    initial = int(page.seed.text())
+    values = iter([101, 202, 303])
+    monkeypatch.setattr(workspace.secrets, "randbits", lambda bits: next(values))
+    page.description.setPlainText("生成")
+    page.start()
+    wait(page)
+    page.use.click()
+    page.instruction.setPlainText("修改")
+    page.start()
+    wait(page)
+    page.shuffle.click()
+    assert page.seed.text() == "101" and not page.random.isChecked()
+    page.random.click()
+    assert not page.seed.isEnabled() and not page.shuffle.isEnabled()
+    page.start()
+    wait(page)
+    page.random.click()
+    assert page.seed.text() == "202" and page.shuffle.isEnabled()
+    assert [s["prompt"]["35"]["inputs"]["noise_seed"] for s in server.submissions] == [
+        initial, initial, 202
+    ]
+
+
 def test_multi_picture_submission_in_input_order(studio):
     page, server = studio
     a, b, c = [Picture.read(f"{i}.png", data) for i, data in enumerate(server.results)]
     page.base, page.refs = a, [b, c]
     page.set_mode(True)
     page.instruction.setPlainText("修改 <Picture 1>，使用 <Picture 2> 和 <Picture 3>")
-    page.random.setChecked(False)
     page.seed.setText("234")
     page.high.click()
     page.start()

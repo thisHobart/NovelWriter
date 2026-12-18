@@ -232,6 +232,18 @@ QPushButton#PictureLink {{
     padding: 0; border: none; color: {ACCENT}; background: transparent; font-size: {FS_SM}px;
 }}
 QPushButton#PictureLink:hover {{ background: {ACCENT_TINT}; text-decoration: underline; }}
+QDialog#ImageViewer {{ background: #202125; }}
+QDialog#ImageViewer QLabel {{ background: transparent; color: #F2F3F6; }}
+QDialog#ImageViewer QLabel#ViewerMetadata {{ color: #B3B6C0; font-size: {FS_SM}px; }}
+QWidget#ViewerTools {{ background: #303237; border: 1px solid #45464D; border-radius: 11px; }}
+QDialog#ImageViewer QPushButton {{
+    background: transparent; color: #F2F3F6; border: 1px solid transparent;
+    border-radius: 6px; min-width: 18px; padding: 0 8px;
+}}
+QDialog#ImageViewer QPushButton#ViewerClose {{ font-size: 22px; }}
+QDialog#ImageViewer QPushButton:hover {{ background: #42454D; }}
+QDialog#ImageViewer QPushButton:checked {{ background: #484B53; border-color: #5C606A; }}
+QDialog#ImageViewer QPushButton:disabled {{ color: #878B95; }}
 QListWidget#ImageStrip {{
     border: 1px solid {LINE}; border-radius: {RADIUS_CARD}px; background: {CANVAS};
     font-size: {FS_SM}px;
