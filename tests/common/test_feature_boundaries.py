@@ -27,9 +27,7 @@ COMMON = (
     "core/gui/widgets",
 )
 SHELL = ("main.py", "core/gui/app.py", "core/gui/main_window.py")
-# Scripts that start the whole app and use it like a person would; they may open the shell.
-DRIVERS = ("core/evaluation/lore_acceptance_probe.py",)
-SOURCES = ("main.py", "core", "agents", "tools")
+SOURCES = ("main.py", "core", "tools")
 # The shell may reach into a feature only here.
 ENTRIES = {
     "image": ("core.gui.pages.image_creation.workspace",),
@@ -99,8 +97,6 @@ def crossings():
                 if theirs == mine or theirs == "common":
                     continue
                 if mine == "shell" and module in ENTRIES.get(theirs, ()):
-                    continue
-                if relative in DRIVERS and theirs == "shell":
                     continue
                 name = target.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
                 found.add((relative, name))

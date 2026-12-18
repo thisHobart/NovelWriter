@@ -14,7 +14,7 @@ _NOISY_LIBRARIES = ('httpx', 'httpcore', 'urllib3', 'openai', 'anthropic', 'PIL'
 def _attach_to_root(handlers, level):
     """把应用的 handler 也挂到 root logger 上。
 
-    模块级 logger（`ChapterWritingAgent`、`chapter-generation-loop` 等）自己没有
+    模块级 logger 自己没有
     handler，也不是 'NovelWriterApp' 的子 logger。不接到 root 上，它们的 INFO 会被
     直接丢弃、ERROR 只经 logging.lastResort 打到 stderr——撰写阶段真正的失败原因
     就永远进不了 application.log，只能在控制台里找。
@@ -108,4 +108,4 @@ if __name__ == '__main__':
     logger2.info("Info message from TestApp2 - this should append to the same file.")
     logger2.error("Error message from TestApp2.")
 
-    print(f"Test complete. Check the log file: {os.path.join(test_log_dir, 'application.log')}") 
+    print(f"Test complete. Check the log file: {os.path.join(test_log_dir, 'application.log')}")

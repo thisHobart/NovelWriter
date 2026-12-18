@@ -1,1 +1,1 @@
-"""Generation and AI helper modules for NovelWriter."""
+"""小说作品、已保存材料、提示词与单次模型调用。"""

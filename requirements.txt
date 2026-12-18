@@ -1,39 +1,13 @@
-# NovelWriter 运行依赖
-#
-# 本文件只列出代码里真正 import 的直接依赖，传递依赖交给 pip 解析。
-# （此前是一份完整的 `pip freeze`，混入了 chromadb / fastapi / uvicorn /
-# kubernetes / onnxruntime / opentelemetry 以及三个 provider SDK——这些在
-# 删除 rag_helper.py 之后已经无人引用，provider SDK 也已由 llm-backends 管理。）
-
-# 共享 LLM 后端层：core/generation/ai_helper.py 和 core/generation/llm_interface/
-# 都是这个包的兼容门面（StoryDaemon docs/LLM_BACKENDS_INVENTORY.md 7.4 step 4）。
-# 日常开发若使用同级检出，可改为：
-#     pip install -e ../llm-backends
-llm-backends @ git+https://github.com/EdwardAThomson/llm-backends@v0.2.0
-
-# .env 中的 API 密钥加载（core/generation/ai_helper.py）
+# NovelWriter 桌面程序（Python 3.11）
+PySide6>=6.6
 python-dotenv>=1.1.1
-
-# hosted-llm、DeepSeek 官方、千问官方的 OpenAI 兼容接口。
 openai>=2.3.0
-
-# 参数与生成结果的 JSON Schema 校验（core/generation/helper_fns.py）
-jsonschema>=4.25.1
-
-# 故事账本提交时的跨进程互斥锁（core/generation/story_ledger.py）
 filelock>=3.17.0
 
-# 本地中文段落向量与上下文检索。
-fastembed>=0.9.1,<1
-numpy>=1.26
-
-# GUI（core/gui/，见 docs/UI_MIGRATION.md）使用 PySide6。
-PySide6>=6.6
-
-# 内置 ComfyUI MCP 桥接与其 HTTP 文件传输。
+# 短视频校验与媒体服务
+jsonschema>=4.25.1
 mcp>=2.3,<3
 httpx>=0.28,<1
 
-# --- 开发依赖 ---
-# pip install -r requirements.txt 会一并安装；仅运行应用可不装。
+# 开发测试
 pytest>=8.0

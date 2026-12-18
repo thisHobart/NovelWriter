@@ -1,7 +1,7 @@
 """Test configuration: make the repo root importable.
 
 NovelWriter is run from the repo root (python main.py), so absolute imports
-like `core.generation.ai_helper` expect the root on sys.path.
+like `core.generation.writing` expect the root on sys.path.
 """
 import os
 import sys

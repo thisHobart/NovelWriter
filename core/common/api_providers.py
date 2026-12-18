@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from openai import OpenAI, AsyncOpenAI, APIConnectionError, APIStatusError
+from openai import AsyncOpenAI as AsyncOpenAI
+from openai import OpenAI as OpenAI
 
 DEFAULT_API_MODEL = "hosted-llm"
 PROVIDER_LABELS = {
@@ -110,41 +111,3 @@ def request_options(provider: str) -> dict:
     elif provider == "deepseek":
         return {"thinking": {"type": "disabled"}}
     return {}
-
-
-def send_messages(provider: str, messages: list[dict], max_tokens: int = 16384) -> str:
-    config = get_config(provider)
-    # Explicit credentials and endpoint prevent OpenAI environment settings
-    # from redirecting requests for a different service.
-    # 重试由显式调用方管理，不叠加 SDK 自动重试。
-    with OpenAI(api_key=config.api_key, base_url=config.base_url, max_retries=0) as client:
-        response = client.chat.completions.create(
-            model=config.model,
-            messages=messages,
-            max_tokens=max_tokens,
-            extra_body=request_options(provider),
-        )
-    return response.choices[0].message.content or ""
-
-
-class ConfiguredAPIInterface:
-    """Adapter for the existing headless LLM interface."""
-
-    def __init__(self, model: str):
-        self.model = model
-
-    def generate(self, prompt: str, max_tokens: int = 16384) -> str:
-        return send_messages(self.model, [{"role": "user", "content": prompt}], max_tokens)
-
-    def generate_with_retry(self, prompt: str, max_tokens: int = 16384,
-                            max_retries: int = 3) -> str:
-        if max_retries <= 0:
-            raise ValueError("max_retries 必须大于 0")
-        for attempt in range(max_retries):
-            try:
-                return self.generate(prompt, max_tokens)
-            except (APIConnectionError, APIStatusError) as exc:
-                if isinstance(exc, APIStatusError) and exc.status_code not in {408, 409, 429} and exc.status_code < 500:
-                    raise
-                if attempt == max_retries - 1:
-                    raise

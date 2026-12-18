@@ -1,11 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Windows single-file desktop build: python -m PyInstaller NovelWriter.spec."""
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
 icon_path = Path(SPECPATH) / "core/gui/assets/novelwriter.ico"
-datas, binaries, hiddenimports = collect_all("llm_backends")
-datas += [(str(icon_path), "core/gui/assets")]
+datas = [(str(icon_path), "core/gui/assets")]
 datas += [(str(Path(SPECPATH) / "core/image_creation/minimax_h3_image.json"), "core/image_creation")]
 datas += [(str(Path(SPECPATH) / "core/short_video/v2/skills/short-video-content-storyboard/SKILL.md"),
            "core/short_video/v2/skills/short-video-content-storyboard")]
@@ -17,13 +16,13 @@ datas += [(str(Path(SPECPATH) / "core/short_video/v2/workflows/scail2_dual_scene
            "core/short_video/v2/workflows")]
 datas += [(str(Path(SPECPATH) / "core/short_video/v2/workflows/scail2_replacement.json"),
            "core/short_video/v2/workflows")]
-hiddenimports += collect_submodules("mcp")
-datas += copy_metadata("mcp") + copy_metadata("mcp-types") + copy_metadata("fastembed")
+hiddenimports = collect_submodules("mcp")
+datas += copy_metadata("mcp") + copy_metadata("mcp-types")
 
 a = Analysis(
     [str(Path(SPECPATH) / "main.py")],
     pathex=[SPECPATH],
-    binaries=binaries,
+    binaries=[],
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

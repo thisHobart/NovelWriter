@@ -1,4 +1,1 @@
-"""Novel writing: its workspace (step rail and pages), the pages and what they use.
-
-The short video feature never imports from here; only the app window opens the workspace.
-"""
+"""小说创作工作区。六阶段编辑与讨论由主窗通过 workspace 装载。"""

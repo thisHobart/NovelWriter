@@ -1,42 +1,22 @@
-# -*- coding: utf-8 -*-
-"""提示词里不出现英文：小标题不用英文文件名，人物和势力的取值先换成中文。
-
-字段名、编号和固定取值（role、protagonist、open 这类）是给程序读回结果用的，仍是英文。
-"""
-import re
-
+"""用户打开旧作品时，提示词里的结构和设定来源仍使用中文。"""
 from core.config.story_options import act_file_stem, act_for_file
-from core.generation.lore_repository import BODY, CHARACTERS, CONTRACT, FACTIONS, encode, lore_context
-from core.generation.prompt_context import format_faction_summary
+from core.generation.novel_store import ProjectFile
+from core.generation.writing import build_messages
 from core.localization import structure_file_label
 
 
-def test_world_setting_headings_are_chinese_names_not_file_paths(tmp_path):
-    files = {
-        BODY: "# 世界\n白螺里。",
-        CHARACTERS: encode({"characters": [{"name": "沈宁", "role": "protagonist"}]}),
-        FACTIONS: encode([{"name": "住建局"}]),
-        CONTRACT: encode({"canonical_characters": [{"name": "沈宁"}]}),
-        "story/lore/background_protagonist_沈宁.md": "沈宁的背景",
-    }
-    for rel, text in files.items():
-        path = tmp_path / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    context = lore_context(tmp_path)
-    headings = re.findall(r"^### (.+)$", context, flags=re.M)
-    assert headings == ["名称与规则登记表", "世界观正文", "人物资料", "势力资料", "人物背景 · 主角 · 沈宁"]
-    assert "story/lore" not in context
-
-
-def test_faction_summary_translates_known_values_and_names_the_place():
-    summary = format_faction_summary([
-        {"name": "海陵刑侦支队", "type": "Police Department", "goal": "查清旧案"},
-        {"name": "住建局", "territory": {"name": "白螺里", "kind": "街区"}},
-    ])
-    assert "类型：警察部门" in summary
-    assert "管辖或活动范围：白螺里（街区）" in summary
-    assert "'name'" not in summary and "kind" not in summary
+def test_old_material_names_in_the_request_do_not_expose_paths(tmp_path):
+    lore = tmp_path / "story/lore"
+    lore.mkdir(parents=True)
+    (tmp_path / "parameters.txt").write_text("Novel Title: 渡口", encoding="utf8")
+    (lore / "generated_lore.md").write_text("白螺里。", encoding="utf8")
+    (lore / "characters.json").write_text('[{"name":"沈宁","role":"protagonist"}]', encoding="utf8")
+    (lore / "factions.json").write_text('[{"name":"住建局"}]', encoding="utf8")
+    (lore / "background_protagonist_沈宁.md").write_text("沈宁的背景", encoding="utf8")
+    _, book = ProjectFile.open(tmp_path)
+    prompt = build_messages(book, "structure")[1].content
+    assert all(x in prompt for x in ("世界观正文", "人物资料", "势力资料", "人物背景 · 主角 · 沈宁"))
+    assert not any(x in prompt for x in ("story/lore", "protagonist", str(tmp_path)))
 
 
 def test_structure_files_are_named_by_act_in_chinese():
@@ -47,8 +27,8 @@ def test_structure_files_are_named_by_act_in_chinese():
     assert structure_file_label("story/structure/faction_arcs.md") == "势力弧光"
 
 
-def test_act_file_names_match_what_the_structure_stage_writes():
-    # 和故事结构阶段写文件的拼法一致，界面和提示词才认得出旧作品里的每一幕。
+def test_legacy_act_file_names():
+    # 保持旧作者保存时的命名规则。
     assert act_file_stem("6-Act Structure", "Solution Finding") == "6-act_structure_solution_finding"
     assert act_file_stem("Episodic Structure", "Episode 3: Midpoint/Turning Point") == \
         "episodic_structure_episode_3_midpoint_turning_point"
