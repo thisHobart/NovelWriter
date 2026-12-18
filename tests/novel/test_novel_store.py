@@ -1,0 +1,163 @@
+"""作品保存、并发保护、旧作品只读兼容。"""
+import json
+
+import pytest
+
+from core.generation import novel_store
+from core.generation.novel import Conversation, Message, Novel, RequestRecord, Usage
+from core.generation.novel_store import FILENAME, ProjectFile
+
+
+def test_round_trip_all_materials_and_discussion(tmp_path):
+    book = Novel(provider="deepseek")
+    book.parameters.update(idea="一班渡船\n只载去世的人。", novel_title="渡船")
+    book.texts.update(world="世界", characters="甲和乙", structure="相遇", scenes="渡口")
+    book.chapters[10] = "  他走到江边。 \n\n　　“风大了。”\n"
+    book.chapters[1] = "第一章"
+    msgs = [Message("user", "为什么？"), Message("assistant", "因为……")]
+    book.conversations = [Conversation("讨论", msgs, "还在输入", "风大了。"), Conversation()]
+    book.record("chapter:10", RequestRecord(tuple(msgs), "deepseek", "m", "m.1", Usage(1, 2), "stop"))
+    project = ProjectFile.new(tmp_path)
+    project.save(book)
+    assert (tmp_path / FILENAME).is_file()
+    reopened, loaded = ProjectFile.open(tmp_path)
+    assert loaded == book
+    assert reopened == project
+    assert loaded.total_tokens == 3
+    assert "api_key" not in (tmp_path / FILENAME).read_text(encoding="utf8")
+    loaded.texts["world"] = "新世界"
+    reopened.save(loaded)
+    assert ProjectFile.open(tmp_path)[1].texts["world"] == "新世界"
+
+
+def test_new_never_takes_over_a_nonempty_folder(tmp_path):
+    project = ProjectFile.new(tmp_path)
+    other = tmp_path / "another.md"
+    other.write_text("other", encoding="utf8")
+    with pytest.raises(ValueError, match="空目录"):
+        ProjectFile.new(tmp_path)
+    with pytest.raises(ValueError, match="已有其他文件"):
+        project.save(Novel())
+    with pytest.raises(ValueError, match="没有找到"):
+        ProjectFile.open(tmp_path)
+    assert not (tmp_path / FILENAME).exists()
+    assert other.read_text() == "other"
+
+
+def test_second_window_and_deleted_project_do_not_silently_overwrite(tmp_path):
+    first = ProjectFile.new(tmp_path)
+    book = Novel()
+    first.save(book)
+    second, copy = ProjectFile.open(tmp_path)
+    book.chapters[1] = "保留第一份"
+    first.save(book)
+    copy.chapters[1] = "第二份"
+    with pytest.raises(ValueError, match="外部修改"):
+        second.save(copy)
+    assert ProjectFile.open(tmp_path)[1].chapters[1] == "保留第一份"
+    (tmp_path / FILENAME).unlink()
+    with pytest.raises(ValueError, match="移除"):
+        first.save(book)
+
+
+def test_atomic_failure_keeps_old_content_and_allows_saving_again(tmp_path, monkeypatch):
+    project = ProjectFile.new(tmp_path)
+    book = Novel()
+    project.save(book)
+    path = tmp_path / FILENAME
+    before = path.read_bytes()
+    book.chapters[1] = "新稿"
+
+    def fail(*args):
+        raise PermissionError("目录不可写")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(novel_store.os, "replace", fail)
+        with pytest.raises(PermissionError):
+            project.save(book)
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob(".novel-*.tmp"))
+    project.save(book)
+    assert ProjectFile.open(tmp_path)[1] == book
+
+
+@pytest.mark.parametrize("change", [
+    {"format": "future"}, {"chapters": {"-2": "文"}}, {"texts": {}}, {"provider": "unknown"},
+    {"conversations": [{"title": "缺字段"}]}, {"unknown_field": "不可丢失"},
+    {"total_tokens": -1}, {"last_request": "unknown"},
+])
+def test_invalid_project_never_falls_back_to_legacy_or_overwrites(tmp_path, change):
+    ProjectFile.new(tmp_path).save(Novel())
+    native = tmp_path / FILENAME
+    native.write_text(json.dumps({**json.loads(native.read_bytes()), **change}), encoding="utf8")
+    (tmp_path / "parameters.txt").write_text("Novel Title: old", encoding="utf8")
+    before = native.read_bytes()
+    with pytest.raises(ValueError, match="无法打开"):
+        ProjectFile.open(tmp_path)
+    assert native.read_bytes() == before
+
+
+def test_legacy_project_is_loaded_without_touching_originals(tmp_path):
+    old = {
+        "system/parameters.txt": "Novel Title: 旧作\nGenre: Mystery\nModel: qwen\n"
+                                 "Output Directory: D:\\other\nApi Key: must-not-copy\nQuality Loop: strict\n",
+        "parameters.txt": "Novel Title: other",
+        "story/lore/generated_lore.md": "不能过河。",
+        "story/lore/lore_contract.json": '{"rules":["夜间禁行"]}',
+        "story/lore/factions.json": '[{"name":"码头帮"}]',
+        "story/lore/characters.json": '{"characters":[{"name":"小满"}]}',
+        "story/lore/background_supporting_小满.md": "她在渡口长大。",
+        "story/structure/6-act_structure_resolution.md": "终幕",
+        "story/structure/6-act_structure_beginning.md": "第一幕",
+        "story/structure/structure_contract.json": "old-only",
+        "story/planning/chapter_outlines/chapter_outlines_6-act_structure_beginning.md": "渡口章节大纲",
+        "story/planning/detailed_scene_plans/scenes_beginning_ch10.md": "场景十",
+        "story/planning/detailed_scene_plans/scenes_beginning_ch2.md": "场景二",
+        "story/content/chapters/chapter_1.md": "  第一章\n\n渡口。\n",
+        "story/content/chapters/chapter_2.md": "第二章",
+        "system/revision_chat/conversations.json": json.dumps({
+            "active": "2", "sessions": [
+                {"id": "1", "title": "早期", "messages": []},
+                {"id": "2", "title": "新会话", "messages": [{"role": "user", "text": "建议？"}],
+                 "input": "继续", "quote": {"original": "渡口"}, "drafts": [{"related": "old-only"}]},
+            ],
+        }),
+        "system/story_ledgers/narrative_graph.json": "old-only",
+        "system/revision_chat/context.sqlite3": "old-only",
+        "quality/pending_review/chapter_1.json": "old-only",
+    }
+    for rel, text in old.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+    project, book = ProjectFile.open(tmp_path)
+    assert project.root == tmp_path.resolve() and project.legacy
+    assert book.parameters["novel_title"] == "旧作" and book.provider == "qwen"
+    assert book.parameters["genre"] == "悬疑推理"
+    assert all(x in book.texts["world"] for x in ("不能过河", "夜间禁行", "码头帮"))
+    assert "小满" in book.texts["characters"] and "她在渡口长大" in book.texts["characters"]
+    assert book.texts["structure"].index("第一幕") < book.texts["structure"].index("终幕")
+    assert "渡口章节大纲" in book.texts["scenes"]
+    assert book.texts["scenes"].index("场景二") < book.texts["scenes"].index("场景十")
+    assert book.chapters[1] == old["story/content/chapters/chapter_1.md"]
+    assert book.conversations[0].messages == [Message("user", "建议？")]
+    assert book.conversations[0].draft == "继续" and book.conversations[0].quote == "渡口"
+    assert not (tmp_path / FILENAME).exists()
+    book.chapters[1] = "仅在新格式中修改"
+    project.save(book)
+    assert not project.legacy and ProjectFile.open(tmp_path)[1] == book
+    data = (tmp_path / FILENAME).read_text(encoding="utf8")
+    assert not any(term in data for term in ("must-not-copy", "old-only", "strict"))
+    for rel, text in old.items():
+        assert (tmp_path / rel).read_bytes() == text.encode()
+
+
+def test_flat_legacy_and_short_story(tmp_path):
+    (tmp_path / "parameters.txt").write_text("Genre: Sci-Fi\nModel: cli", encoding="utf8")
+    folder = tmp_path / "story/content"
+    folder.mkdir(parents=True)
+    (folder / "prose_short_story_old.md").write_text("短篇正文", encoding="utf8")
+    _, book = ProjectFile.open(tmp_path)
+    assert book.parameters["genre"] == "科幻"
+    assert book.chapters == {1: "短篇正文"}
+    assert book.provider == "hosted-llm"

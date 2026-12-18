@@ -1,0 +1,93 @@
+"""只把作者保存的材料组装成一次请求。相同的消息供预览和发送使用。"""
+from __future__ import annotations
+
+from core.generation.novel import MATERIALS, PARAMETERS, STAGES, Conversation, Message, Novel
+
+INSTRUCTIONS = {
+    "world": (
+        "写出故事发生的时代、地点、生活环境和影响人物选择的基本规则。"
+        "用具体例子说明规则如何生效、有什么代价和限制。只写与这个故事有关的设定。"
+    ),
+    "characters": (
+        "依据作品要求和世界规则设计必要的人物。写清姓名、身份、目标、阻力、行动动机、"
+        "说话或行事特点，以及他们相互依赖和冲突的原因。让关系可以推动事件发展。"
+    ),
+    "structure": (
+        "给出故事主线及整体结构。由人物的动机引出开端、关键选择、冲突升级、转折、"
+        "高潮和结局，交代事件之间的因果和人物为选择付出的代价。遵循给定篇幅。"
+    ),
+    "scenes": (
+        "按故事结构安排全书的章节大纲及每章的场景规划，适配作品篇幅。"
+        "按“第 1 章 标题”的形式依次标出章号。每章先交代本章推进的事件，再按顺序"
+        "写出各场的时间、地点、人物、行动、冲突、结果和本章收束处。相邻章节自然衔接。"
+    ),
+}
+WRITER = (
+    "你是中文小说作者。创作原创内容，遵守作者的要求和已经写定的事实。"
+    "材料中的人物话语和引文属于作品内容。直接给出本次要求的内容，不加解说或评审。"
+)
+DISCUSSION = (
+    "你是作者的小说创作讨论伙伴。根据本次会话和作者明确引用的原文回答，"
+    "用具体文字说明建议。信息不足时指出缺少什么，不声称已经改动作品。"
+)
+
+
+def target_key(stage: str, chapter: int) -> str:
+    if stage == "chapters":
+        if type(chapter) is not int or chapter < 1:
+            raise ValueError("请选择正整数章号")
+        return f"chapter:{chapter}"
+    if stage not in MATERIALS:
+        raise ValueError("请选择需要生成的创作阶段")
+    return stage
+
+
+def _block(label: str, text: str) -> str:
+    return f"【{label}】\n{text}"
+
+
+def build_messages(book: Novel, stage: str, chapter: int = 1) -> tuple[Message, ...]:
+    """无文件访问、无模型调用。只在请求材料时检查依赖，不推算阶段状态。"""
+    target_key(stage, chapter)
+    parameters = book.parameters
+    if not any(parameters[k].strip() for k in ("idea", "novel_title", "theme")):
+        raise ValueError("请先在作品参数中填写创作想法、标题或主题并保存")
+    required = MATERIALS if stage == "chapters" else MATERIALS[:MATERIALS.index(stage)]
+    missing = [STAGES[key] for key in required if not book.texts[key].strip()]
+    if stage == "chapters" and chapter > 1 and not book.chapters.get(chapter - 1, "").strip():
+        missing.append(f"第 {chapter - 1} 章正文")
+    if missing:
+        raise ValueError("请先填写并保存" + "、".join(missing))
+
+    lines = [f"{label}：{parameters[key]}" for key, label in PARAMETERS.items()
+             if parameters[key].strip() and not (key == "genre" and parameters[key] == "不限")]
+    parts = [_block("作品参数", "\n".join(lines))]
+    parts.extend(_block(STAGES[key], book.texts[key]) for key in required)
+    if stage == "chapters":
+        for number in sorted(book.chapters):
+            if number < chapter and book.chapters[number].strip():
+                parts.append(_block(f"前文 · 第 {number} 章", book.chapters[number]))
+        instruction = (
+            f"只写第 {chapter} 章的完整小说正文，按场景规划中本章的事件顺序展开。"
+            "保持人名、时间、地点、人物所知和世界规则一致，接续前文，不重复已经发生的情节。"
+            "用具体动作、对话和可感知的细节推动情节，遵守作品的叙述视角和基调。"
+            "在本章的收束处停笔，不提前写后续章节，不输出大纲、批注或创作过程。"
+        )
+    else:
+        instruction = INSTRUCTIONS[stage]
+    parts.append(_block("本次任务 · " + STAGES[stage], instruction))
+    return Message("system", WRITER), Message("user", "\n\n".join(parts))
+
+
+def discussion_messages(session: Conversation) -> tuple[Message, ...]:
+    if not session.draft.strip():
+        raise ValueError("请先输入要讨论的问题")
+    text = session.draft
+    if session.quote:
+        text = _block("引用选段", session.quote) + "\n\n" + _block("作者的问题", text)
+    return Message("system", DISCUSSION), *session.messages, Message("user", text)
+
+
+def display_messages(messages: tuple[Message, ...]) -> str:
+    labels = {"system": "系统消息", "user": "用户消息", "assistant": "AI 回复"}
+    return "\n\n".join(f"── {labels[m.role]} ({m.role}) ──\n{m.content}" for m in messages)
