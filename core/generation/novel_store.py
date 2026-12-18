@@ -13,7 +13,13 @@ from filelock import Timeout
 from core.common.api_providers import PROVIDER_LABELS
 from core.common.locks import project_lock
 from core.generation.novel import (
-    MATERIALS, PARAMETERS, Conversation, Message, Novel, RequestRecord, Usage,
+    MATERIALS,
+    PARAMETERS,
+    Conversation,
+    Message,
+    Novel,
+    RequestRecord,
+    Usage,
 )
 
 FILENAME = "novelwriter.json"
