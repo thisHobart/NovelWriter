@@ -4,6 +4,8 @@
 
 关联文件见 [模拟历史](history.json) · [检索模块](history_retrieval.py) · [PyCharm 演示入口](demo_history_retrieval.py)。
 
+当前主分支保留脚本、输入样本、查询和实验说明。运行生成的 `*_result.json` 留在本地。文中的历史逐题结果可从对应提交查阅，清理前的快照见提交 `8a4dede`。
+
 
 ## 纯检索实验结论
 

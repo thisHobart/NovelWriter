@@ -26,6 +26,7 @@ current_video_work/
 temp/
 /experiments/
 /quality_runs/
+/tools/offline_history_retrieval/*_result.json
 
 # Operating system files
 .DS_Store
