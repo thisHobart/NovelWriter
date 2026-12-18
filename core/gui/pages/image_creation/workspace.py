@@ -46,6 +46,7 @@ from core.image_creation.workflow import MAX_IMAGES, PICTURE, RATIOS
 
 from .widgets import (
     ConfigDialog,
+    PictureGrid,
     Preview,
     action,
     details,
@@ -93,6 +94,7 @@ class ImageWorkspace(QWidget):
         self.runner.progress.connect(self.update_progress)
         self.base: Picture | None = None
         self.refs: list[Picture] = []
+        self.input_preview: int | None = None
         self.results: list[Job] = []
         self.last: Job | None = None
         self.pending: list[Job] = []
@@ -187,15 +189,13 @@ class ImageWorkspace(QWidget):
         inputs.setSpacing(4)
         self.count = label("")
         inputs.addWidget(self.count)
-        self.images = strip(QSize(74, 46))
+        self.images = PictureGrid()
         inputs.addWidget(self.images)
-        self.add = action("添加参考图", self.add_references, "plus")
-        self.remove = action("移除", self.remove_picture)
-        for button in (self.add, self.remove):
-            button.setProperty("imageChoice", True)
-            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        inputs.addLayout(row(self.add, self.remove))
-        self.images.currentRowChanged.connect(self.update_reference_controls)
+        self.images.browse.connect(self.choose_pictures)
+        self.images.dropped.connect(self.add_pictures)
+        self.images.preview.connect(self.preview_input)
+        self.images.insert.connect(self.insert_reference)
+        self.images.remove.connect(self.remove_picture)
         box.addWidget(self.image_inputs)
 
         self.prompt_title = label("画面描述")
@@ -336,21 +336,32 @@ class ImageWorkspace(QWidget):
         self.renumbered = False
         self.warning.hide()
 
-    def refresh_inputs(self, index: int = 0) -> None:
-        self.images.clear()
-        self.images.addItem(picture_item(self.base, "picture1") if self.base
-                            else QListWidgetItem(icons.icon("folder"), "picture1"))
-        for n, picture in enumerate(self.refs, 2):
-            self.images.addItem(picture_item(picture, f"picture{n}"))
-        self.count.setText(f"底图与参考图   {len(self.refs) + int(bool(self.base))} / {MAX_IMAGES}")
-        self.add.setText("添加参考图" if self.base else "选择底图")
-        self.add.setEnabled(self.base is None or len(self.refs) < MAX_IMAGES - 1)
-        self.images.setCurrentRow(min(index, len(self.refs)))
-        self.update_reference_controls()
+    def refresh_inputs(self) -> None:
+        slots = [self.base, *self.refs]
+        count = len(self.refs) + int(self.base is not None)
+        self.count.setText(f"底图与参考图   {count} / {MAX_IMAGES}")
+        if self.base is not None and count < MAX_IMAGES:
+            slots.append(None)
+        self.images.populate(slots, thumbnail)
 
-    def update_reference_controls(self) -> None:
-        index = self.images.currentRow()
-        self.remove.setEnabled(index > 0 or (index == 0 and self.base is not None))
+    def preview_input(self, number: int) -> None:
+        picture = self.base if number == 1 else self.refs[number - 2]
+        self.history.setCurrentRow(-1)
+        self.history.clearSelection()
+        self.input_preview = number if picture else None
+        self.preview.show_picture(picture)
+        self.version.setText(f"picture{number}" if picture else "")
+        kind = "底图" if number == 1 else "参考图"
+        self.info.setText(f"{picture.width} × {picture.height} · {kind}" if picture else "")
+        self.select_result()
+
+    def insert_reference(self, number: int) -> None:
+        cursor = self.instruction.textCursor()
+        cursor.clearSelection()
+        cursor.insertText(f"<Picture {number}>")
+        self.instruction.setTextCursor(cursor)
+        self.instruction.setFocus()
+        self.instruction.ensureCursorVisible()
 
     def warn_if_referenced(self, *slots: int) -> None:
         used = {int(n) for n in PICTURE.findall(self.instruction.toPlainText()) if len(n) < 5}
@@ -360,58 +371,53 @@ class ImageWorkspace(QWidget):
 
     def open_picture(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "选择图片", "", IMAGE_FILTER)
-        if not path:
-            return
-        try:
-            pic = Picture.read(Path(path).name, Path(path).read_bytes())
-        except (ValueError, OSError) as exc:
-            self.host.status.set_error("打开图片失败", str(exc))
-            return
-        if self.base is not None:
-            self.warn_if_referenced(1)
-        self.base = pic
-        self.set_mode(True)
-        self.preview.show_picture(pic)
-        self.version.setText("picture1")
-        self.info.setText(f"{pic.width} × {pic.height} · 底图")
-        self.history.clearSelection()
-        self.history.setCurrentRow(-1)
-        self.select_result()
+        if path:
+            self.add_pictures([path], replace_base=True)
 
-    def add_references(self) -> None:
-        if self.base is None:
-            self.open_picture()
+    def choose_pictures(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(self, "添加图片", "", IMAGE_FILTER)
+        self.add_pictures(files)
+
+    def add_pictures(self, files: list[str], *, replace_base: bool = False) -> None:
+        if not files or self.busy:
             return
-        files, _ = QFileDialog.getOpenFileNames(self, "选择参考图", "", IMAGE_FILTER)
-        if not files:
+        fill_base = self.base is None or replace_base
+        if len(self.refs) + len(files) + int(not fill_base) > MAX_IMAGES:
+            self.host.status.set_error("底图与参考图合计最多 10 张", "本次未添加图片")
             return
-        if len(self.refs) + len(files) >= MAX_IMAGES:
-            self.host.status.set_error("底图与参考图合计最多 10 张")
-            return
+        added = []
         try:
-            added = [Picture.read(Path(p).name, Path(p).read_bytes()) for p in files]
+            for path in map(Path, files):
+                if path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or not path.is_file():
+                    raise ValueError(f"请选择本地 PNG、JPEG 或 WebP 图片：{path.name}")
+                added.append(Picture.read(path.name, path.read_bytes()))
         except (ValueError, OSError) as exc:
-            self.host.status.set_error("添加参考图失败", str(exc))
+            self.host.status.set_error("本次未添加图片", str(exc))
             return
+        if fill_base:
+            if self.base is not None:
+                self.warn_if_referenced(1)
+            self.base = added.pop(0)
         self.refs.extend(added)
-        self.refresh_inputs(len(self.refs))
-
-    def remove_picture(self) -> None:
-        i = self.images.currentRow()
-        if i < 0:
-            return
-        if i:
-            self.warn_if_referenced(*range(i+1, len(self.refs)+2))
-            self.refs.pop(i-1)
+        if fill_base:
+            self.set_mode(True)
+            self.preview_input(1)
         else:
+            self.refresh_inputs()
+
+    def remove_picture(self, number: int) -> None:
+        if number == 1:
             self.warn_if_referenced(1)
             self.base = None
-        self.refresh_inputs(i)
-        if not self.selected:
-            self.preview.show_picture(self.base)
-            self.version.setText("picture1" if self.base else "")
-            self.info.clear()
-            self.select_result()
+        else:
+            self.warn_if_referenced(*range(number, len(self.refs) + 2))
+            self.refs.pop(number - 2)
+        self.refresh_inputs()
+        if self.input_preview == number:
+            self.preview_input(1)
+        elif self.input_preview and 1 < number < self.input_preview:
+            self.input_preview -= 1
+            self.version.setText(f"picture{self.input_preview}")
 
     @property
     def selected(self) -> Job | None:
@@ -429,6 +435,7 @@ class ImageWorkspace(QWidget):
         self.location.setVisible(bool(job and job.saved))
         self.total.setText(str(len(self.results)))
         if job and job.result:
+            self.input_preview = None
             self.preview.show_picture(job.result)
             self.version.setText(f"V{len(self.results)-self.history.currentRow():02}")
             self.info.setText(f"{job.result.width} × {job.result.height}   ·   {job.inputs.ratio}"

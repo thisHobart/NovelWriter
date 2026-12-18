@@ -6,9 +6,13 @@ import asyncio
 from collections.abc import Callable
 
 import httpx
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDropEvent,
+    QIcon,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -20,6 +24,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -28,6 +33,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -85,6 +92,108 @@ def strip(size: QSize) -> QListWidget:
     widget.setSpacing(3)
     widget.setFixedHeight(size.height() + 58)
     return widget
+
+
+class PictureGrid(QWidget):
+    """Input positions start at one, just like the workflow's picture references."""
+
+    browse = Signal()
+    dropped = Signal(list)
+    preview = Signal(int)
+    insert = Signal(int)
+    remove = Signal(int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("PictureGrid")
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setAcceptDrops(True)
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(5, 5, 5, 5)
+        self.grid.setSpacing(6)
+        for column in range(3):
+            self.grid.setColumnStretch(column, 1)
+
+    def populate(self, pictures: list[Picture | None], thumbnail: Callable[[Picture], QPixmap]) -> None:
+        while self.grid.count():
+            old = self.grid.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        for index, picture in enumerate(pictures):
+            number = index + 1
+            if picture is None:
+                empty = len(pictures) == 1
+                caption = "添加底图" if index == 0 else "添加参考图"
+                if empty:
+                    caption = "点击或拖入图片"
+                add = QToolButton()
+                add.setText(caption)
+                add.setIcon(icons.icon("plus", theme.ACCENT, 24))
+                add.setIconSize(QSize(24, 24))
+                add.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+                add.setCursor(Qt.PointingHandCursor)
+                add.clicked.connect(lambda: self.browse.emit())
+                add.setObjectName("PictureAdd")
+                add.setFixedHeight(98)
+                add.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                self.grid.addWidget(add, index // 3, index % 3, 1, 3 if empty else 1)
+                continue
+            card = QWidget()
+            card.setObjectName(f"picture{number}")
+            layout = QGridLayout(card)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(2)
+            image = action("", lambda checked=False, n=number: self.preview.emit(n))
+            image.setObjectName("PictureThumbnail")
+            image.setAccessibleName(f"预览 picture{number}")
+            image.setToolTip(f"{picture.name} · {picture.width} × {picture.height}")
+            image.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            image.setFixedHeight(72)
+            image.setIcon(QIcon(thumbnail(picture)))
+            image.setIconSize(QSize(80, 64))
+            layout.addWidget(image, 0, 0)
+            remove = action("×", lambda checked=False, n=number: self.remove.emit(n))
+            remove.setObjectName("PictureRemove")
+            remove.setFixedSize(21, 21)
+            remove.setAccessibleName(f"移除 picture{number}")
+            layout.addWidget(remove, 0, 0, Qt.AlignTop | Qt.AlignRight)
+            link = action(f"picture{number}", lambda checked=False, n=number: self.insert.emit(n))
+            link.setObjectName("PictureLink")
+            link.setFixedHeight(24)
+            link.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            link.setToolTip(f"在修改要求中插入 <Picture {number}>")
+            layout.addWidget(link, 1, 0)
+            self.grid.addWidget(card, index // 3, index % 3)
+
+    def _highlight(self, active: bool) -> None:
+        self.setProperty("dragging", active)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        urls = event.mimeData().urls()
+        if (self.isEnabled() and event.possibleActions() & Qt.CopyAction and urls
+                and all(url.isLocalFile() for url in urls)):
+            self._highlight(True)
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._highlight(False)
+        event.accept()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self._highlight(False)
+        urls = event.mimeData().urls()
+        if not self.isEnabled() or not urls or not all(url.isLocalFile() for url in urls):
+            event.ignore()
+            return
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+        self.dropped.emit([url.toLocalFile() for url in urls])
 
 
 def explain(exc: BaseException) -> str:

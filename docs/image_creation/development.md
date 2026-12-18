@@ -42,8 +42,10 @@
 | 现象 | 代码入口 | 核对项 |
 |---|---|---|
 | 切换模式后底图与预期不同 | [ImageWorkspace](../../core/gui/pages/image_creation/workspace.py) 的 `begin_edit`、`open_picture`、`continue_edit` | 分清当前预览的 `selected` 与下一次提交的 `base`。已有底图或参考图时切模式保留输入。点「继续修改」才会主动替换底图并清空参考图和修改要求 |
-| 数量、按钮或缩略图编号有误 | `refresh_inputs`、`update_reference_controls`，以及 [strip](../../core/gui/pages/image_creation/widgets.py) | 输入区只有两个按钮。首格即使为空也显示 `picture1`，实际张数按有无底图加参考图数量计算，不能直接使用列表长度。缩略图固定位置，不支持拖动排序 |
-| 追加或删除后提示词引用错图 | `add_references`、`remove_picture`、`warn_if_referenced`、`dismiss_warning` | 追加先检查上限，再整批读取。删除中间参考图后检查受影响的所有编号。修改要求发生任何文字变化都会解除提醒，程序不会自动改写编号 |
+| 数量、添加位置或缩略图编号有误 | `refresh_inputs`、[PictureGrid.populate](../../core/gui/pages/image_creation/widgets.py) | 按底图与参考图生成三列网格。空底图时首格为「＋」，已有底图且未满额时末格为「＋」。计数不含添加格。每个图片控件按从 1 开始的位置传递编号 |
+| 选择文件与拖入文件的行为不同 | `choose_pictures`、`PictureGrid.dropEvent` → `add_pictures` | 文件选择和本地文件拖入沿用同一导入逻辑。先检查整批上限和可读性，再补入底图、追加参考图。拖入使用复制操作，不移动原文件 |
+| 点击缩略图和编号时操作混淆 | `preview_input`、`insert_reference`、`select_result` | 缩略图只切换右侧预览，清除当前结果选择。编号按钮在修改要求的当前光标处插入 `<Picture N>` 并将焦点交还编辑框。「×」只移除对应位置的图片 |
+| 删除后提示词引用错图 | `remove_picture`、`warn_if_referenced`、`dismiss_warning` | 删除中间参考图后重建位置编号，检查受影响的所有引用。若预览图仍在，更新其位置标记。修改要求发生文字变化会解除提醒，程序不会自动改写编号 |
 | 界面编号正确但提交顺序异常 | `start` → [ImageService.run](../../core/image_creation/service.py) → [workflow.build](../../core/image_creation/workflow.py) | 文生图提交空序列。编辑时先底图、后参考图，上传后按返回的文件名绑定到节点 30。对照「查看参数」中的图片顺序和实际请求 |
 
 ### 2.2 交互回归
@@ -56,12 +58,14 @@
 
 | 用例 | 应观察到的行为 |
 |---|---|
-| `test_local_inputs_and_reference_order` | 从「选择底图」切到「添加参考图」。三张图中移除第二张，原第三张成为 `picture2`。取消编号确认或缺少底图时均不发送请求 |
+| `test_local_inputs_and_reference_order` | 点「＋」选择底图和多张参考图。点第二张的「×」，原第三张成为 `picture2`，右侧预览编号同步更新。取消编号确认或缺少底图时均不发送请求 |
+| `test_preview_and_insert_are_separate` | 点击缩略图只预览，点击编号在句中插入正确引用。移除正在预览的参考图后回到底图，仍可切回创作结果 |
+| `test_drop_inputs_and_limits` | 用 Qt 拖放事件验证本地多图、非本地链接、损坏图片、整批超限、满额、补选底图及第 10 张的引用 |
 | `test_multi_picture_submission_in_input_order` | 对照上传字节与底图、参考图顺序。切回「图片生成」后不再次上传这些图片 |
 | `test_generate_edit_continue_and_save_selected` | 连续编辑使用上一轮完整图片。浏览旧结果不改变底图，另存写出选中结果 |
 | `test_template_and_mapping` | 检查无图、10 张、超量和引用越界，以及节点绑定 |
 
-补充检查可用一张底图和九张参考图。满额时「添加参考图」应禁用。移除底图后应显示 9 / 10，首格留空，左侧按钮改为「选择底图」。补选后应恢复 10 / 10，参考图顺序不变。
+手动检查时从文件管理器拖入图片，确认在图片网格内松开即可添加。满 10 张后「＋」消失。点底图的「×」后应显示 9 / 10，首格恢复「＋」。补选后应恢复 10 / 10，参考图顺序不变。
 
 ## 3. 怎样验证图片效果
 

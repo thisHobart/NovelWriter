@@ -7,8 +7,17 @@ import httpx
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QBuffer, QIODevice, QSettings
-from PySide6.QtGui import QImage
+from PySide6.QtCore import (
+    QBuffer,
+    QIODevice,
+    QMimeData,
+    QPoint,
+    QPointF,
+    QSettings,
+    Qt,
+    QUrl,
+)
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -221,40 +230,114 @@ def test_generate_edit_continue_and_save_selected(studio, tmp_path, monkeypatch)
     assert page.history.count() == 3 and page.host.video is None
 
 
+def input_button(page, number, name):
+    row, col = divmod(number - 1, 3)
+    widget = page.images.grid.itemAtPosition(row, col).widget()
+    if widget.objectName() == name:
+        return widget
+    return widget.findChild(QPushButton, name)
+
+
+def local_files(tmp_path, images):
+    files = []
+    for i, data in enumerate(images):
+        path = tmp_path / f"图片 {i}.png"
+        path.write_bytes(data)
+        files.append(str(path))
+    return files
+
+
 def test_local_inputs_and_reference_order(studio, tmp_path, monkeypatch):
     page, server = studio
     page.edit.click()
-    assert [button.text() for button in page.image_inputs.findChildren(QPushButton)] == [
-        "选择底图", "移除"
-    ]
-    source = tmp_path / "blue.png"
-    source.write_bytes(server.results[0])
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
-    page.add.click()
-    assert page.add.text() == "添加参考图"
-    files = []
-    for i, data in enumerate(server.results[1:]):
-        path = tmp_path / f"ref{i}.png"
-        path.write_bytes(data)
-        files.append(str(path))
-    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *_: (files, ""))
-    page.add.click()
-    assert [page.images.item(i).text() for i in range(page.images.count())] == [
+    files = local_files(tmp_path, server.results)
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *_: (files[:1], ""))
+    input_button(page, 1, "PictureAdd").click()
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *_: (files[1:], ""))
+    input_button(page, 2, "PictureAdd").click()
+    assert [input_button(page, n, "PictureLink").text() for n in (1, 2, 3)] == [
         "picture1", "picture2", "picture3"
     ]
     page.instruction.setPlainText("参考 <Picture 2>")
-    page.images.setCurrentRow(1)
-    page.remove.click()
-    assert page.images.count() == 2 and page.images.item(1).text() == "picture2"
+    input_button(page, 3, "PictureThumbnail").click()
+    input_button(page, 2, "PictureRemove").click()
+    assert input_button(page, 2, "PictureLink").text() == "picture2"
+    assert page.version.text() == "picture2"
     assert page.renumbered and page.refs[0].data == server.results[-1]
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
     page.run_button.click()
     assert not server.calls
-    page.images.setCurrentRow(0)
-    page.remove.click()
+    input_button(page, 1, "PictureRemove").click()
     assert page.base is None and len(page.refs) == 1
+    assert input_button(page, 1, "PictureAdd")
     page.run_button.click()
-    assert not server.calls and source.read_bytes() == server.results[0]
+    assert not server.calls and (tmp_path / "图片 0.png").read_bytes() == server.results[0]
+
+
+def test_preview_and_insert_are_separate(studio, tmp_path):
+    page, server = studio
+    page.description.setPlainText("文字生成")
+    page.start()
+    wait(page)
+    page.add_pictures(local_files(tmp_path, server.results))
+    page.history.setCurrentRow(0)
+    page.instruction.setPlainText("把改成红色")
+    cursor = page.instruction.textCursor()
+    cursor.setPosition(1)
+    page.instruction.setTextCursor(cursor)
+    QTest.mouseClick(input_button(page, 2, "PictureThumbnail"), Qt.LeftButton)
+    assert page.preview.image.toImage().pixel(0, 0) == QImage.fromData(server.results[1]).pixel(0, 0)
+    assert page.instruction.toPlainText() == "把改成红色" and page.version.text() == "picture2"
+    assert page.base.data == server.results[0] and not page.save.isEnabled()
+    QTest.mouseClick(input_button(page, 1, "PictureLink"), Qt.LeftButton)
+    assert page.instruction.toPlainText() == "把<Picture 1>改成红色"
+    assert page.instruction.textCursor().position() == len("把<Picture 1>")
+    assert page.version.text() == "picture2"
+    input_button(page, 2, "PictureRemove").click()
+    assert page.version.text() == "picture1"
+    page.history.setCurrentRow(0)
+    assert page.save.isEnabled() and len(server.submissions) == 1
+
+
+def drop_urls(page, urls):
+    data = QMimeData()
+    data.setUrls(urls)
+    args = (Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier)
+    enter = QDragEnterEvent(QPoint(10, 10), *args)
+    QApplication.sendEvent(page.images, enter)
+    if not enter.isAccepted():
+        return False
+    drop = QDropEvent(QPointF(10, 10), *args)
+    QApplication.sendEvent(page.images, drop)
+    return drop.isAccepted()
+
+
+def test_drop_inputs_and_limits(studio, tmp_path):
+    page, server = studio
+    page.edit.click()
+    page.host.setAttribute(Qt.WA_DontShowOnScreen)
+    page.host.show()
+    QApplication.processEvents()
+    files = local_files(tmp_path, server.results)
+    urls = [QUrl.fromLocalFile(p) for p in files]
+    assert not drop_urls(page, [QUrl("https://example.com/photo.png")])
+    assert drop_urls(page, urls[:2])
+    assert page.base.data == server.results[0] and page.refs[0].data == server.results[1]
+    bad = tmp_path / "bad.png"
+    bad.write_bytes(b"bad")
+    drop_urls(page, [urls[0], QUrl.fromLocalFile(str(bad))])
+    assert len(page.refs) == 1
+    drop_urls(page, urls * 3)
+    assert len(page.refs) == 1
+    assert drop_urls(page, urls[2:] * 8)
+    assert "10 / 10" in page.count.text() and page.images.grid.count() == 10
+    input_button(page, 10, "PictureLink").click()
+    assert page.instruction.toPlainText() == "<Picture 10>"
+    input_button(page, 1, "PictureRemove").click()
+    assert page.base is None and "9 / 10" in page.count.text()
+    assert drop_urls(page, urls[:1])
+    assert page.base.data == server.results[0] and len(page.refs) == 9
+    assert not server.calls
 
 
 def test_retrieve_after_failed_download(studio):
@@ -309,7 +392,6 @@ def test_multi_picture_submission_in_input_order(studio):
     a, b, c = [Picture.read(f"{i}.png", data) for i, data in enumerate(server.results)]
     page.base, page.refs = a, [b, c]
     page.set_mode(True)
-    page.images.setCurrentRow(2)
     page.instruction.setPlainText("修改 <Picture 1>，使用 <Picture 2> 和 <Picture 3>")
     page.random.setChecked(False)
     page.seed.setText("234")

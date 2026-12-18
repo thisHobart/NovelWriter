@@ -214,6 +214,24 @@ QWidget#ImageControls QPlainTextEdit {{
     background: {CANVAS}; border: 1px solid {LINE_STRONG}; border-radius: {RADIUS}px; padding: 7px;
 }}
 QWidget#ImageControls QPlainTextEdit:focus {{ border-color: {ACCENT}; }}
+QWidget#PictureGrid {{ background: {CANVAS}; border: 1px solid {LINE}; border-radius: {RADIUS_CARD}px; }}
+QWidget#PictureGrid[dragging="true"] {{ background: {ACCENT_TINT}; border-color: {ACCENT}; }}
+QPushButton#PictureThumbnail, QToolButton#PictureAdd {{
+    padding: 0; background: {SURFACE}; border: 1px solid {LINE}; border-radius: {RADIUS_CARD}px;
+}}
+QToolButton#PictureAdd {{ border: 1px dashed {LINE_STRONG}; color: {INK_600}; font-size: {FS_SM}px; }}
+QPushButton#PictureThumbnail:hover, QToolButton#PictureAdd:hover {{
+    border-color: {ACCENT}; color: {ACCENT}; background: {ACCENT_TINT};
+}}
+QPushButton#PictureRemove {{
+    padding: 0; color: {CANVAS}; background: {INK_600}; border: 1px solid {CANVAS};
+    border-radius: 10px; font-size: {FS_LG}px;
+}}
+QPushButton#PictureRemove:hover {{ background: {DANGER}; }}
+QPushButton#PictureLink {{
+    padding: 0; border: none; color: {ACCENT}; background: transparent; font-size: {FS_SM}px;
+}}
+QPushButton#PictureLink:hover {{ background: {ACCENT_TINT}; text-decoration: underline; }}
 QListWidget#ImageStrip {{
     border: 1px solid {LINE}; border-radius: {RADIUS_CARD}px; background: {CANVAS};
     font-size: {FS_SM}px;
