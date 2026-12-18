@@ -1,6 +1,6 @@
-# 小说创作：接口设计
+# 小说创作｜接口设计
 
-日期：2026-11-25。本文说明阶段调用、作品参数和作品文件。
+本文说明阶段调用、作品参数和作品文件。
 整体结构见[架构设计](architecture.md)，界面行为见[交互设计](interaction.md)，代码入口见[开发文档](development.md)。
 
 ## 1. 阶段调用
@@ -78,6 +78,7 @@ run_stage_action(step, action, output_dir, model="", parameters=None,
 | 路径 | 内容 |
 |---|---|
 | `system/parameters.txt` | 作品参数 |
+| `system/revision_chat/context.sqlite3` | 本作品讨论用的关联片段索引，更新时机见[与 AI 讨论](interaction.md#8-与-ai-讨论) |
 | `story/lore/factions.json`、`characters.json` | 势力、人物卡片 |
 | `story/lore/generated_lore.md`、`lore_contract.json` | 世界观正文、名称与规则登记表 |
 | `story/lore/background_*.md` | 主要人物详细背景 |

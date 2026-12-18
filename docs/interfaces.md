@@ -1,4 +1,4 @@
-# NovelWriter｜项目接口设计
+# NovelWriter｜接口设计
 
 本文记录桌面进程内的公共调用约定。章节、分镜、图片工作流等业务输入由各自模块定义。现有接口以 [Feature 与 FeatureHost](../core/gui/feature.py) 和[主窗实现](../core/gui/main_window.py)为准。
 
@@ -41,11 +41,22 @@
 
 | 配置 | 归属与读写约定 |
 |---|---|
-| 文字服务商连接信息 | [公共配置读写](../core/common/api_settings.py)维护 `llm_settings.json`，其中 `providers` 保存按服务商区分的地址、密钥与模型。环境配置见[模型服务配置](API_CONFIGURATION.md) |
+| 文字服务商连接信息 | [公共配置读写](../core/common/api_settings.py)维护 `llm_settings.json`，其中 `providers` 保存按服务商区分的地址、密钥与模型。环境配置见[模型服务配置](development.md#模型服务配置) |
 | 当前服务商 | 小说选择随作品参数保存。短视频生成服务由工作台单独记忆，首次打开时可沿用小说的选择 |
 | 短视频校验和资产生图 | [短视频服务设置](../core/short_video/v2/service_settings.py)解释 `review` 和 `image` 两节。共用层负责按节读写 |
 | 短视频 ComfyUI | 地址和视频工作流按短视频项目保存，详见[媒体接口](short_video/interfaces.md#10-comfyui-mcp-媒体接口) |
 | 独立图片创作 | 使用自己的服务地址和模板选择，不复用短视频的 `image` 配置节或项目选中的视频工作流 |
+
+### 模型列表与连接测试
+
+两项操作都使用当前表单中的配置，在后台执行，超时 15 秒，不自动重试，也不改写已保存的设置。第三方 API 使用 `hosted-llm` 标识。
+
+| 操作 | 请求 | 响应与异常 |
+|---|---|---|
+| [获取模型](../core/common/api_models.py) | 向基础地址追加 `/models` 发送 GET，按服务配置使用 Bearer 鉴权，无需模型名 | 读取 `data[].id`，去重后供用户筛选。列表为空、格式错误或查询失败时仍可手动输入 |
+| [测试连接](../core/common/api_probe.py) | 一次 `Reply OK` 对话请求，最多输出 2 个 token。第三方使用通用兼容参数，官方接口按服务配置关闭思考 | 返回服务、请求与响应模型、耗时和可用的用量信息。实际用量还包含输入和消息格式开销，空文本或服务异常按失败处理 |
+
+模型列表只说明服务公布了哪些模型，生成权限仍需单独测试。配置来源及旧地址兼容见[开发文档](development.md#模型服务配置)。
 
 ## 4. 新工作区与后续协作
 

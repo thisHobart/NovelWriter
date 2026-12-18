@@ -19,7 +19,7 @@
 两项现在都只计数、记进运行记录，不打回：「生成章节大纲」「规划场景」收下一份大纲或规划
 之后把结果写进运行记录（``name_note``、``scene_count_note``），不花调用的规划检查
 （``tools/check_planning.py``）用同一套函数计数，两边不会各判各的。要不要改成打回，等作者
-看过误报再定（``docs/novel/chapter_planning_goal.md`` 第八节）。
+看过误报再定（``docs/novel/development.md``「规划与正文的检查重点」）。
 """
 from __future__ import annotations
 

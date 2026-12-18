@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """把耗时生成任务挪出 Qt 主线程。
 
-调用方约定见 docs/feature_boundaries.md「共用界面」：
+调用方约定见 docs/interfaces.md「任务与状态栏」：
 
     task = runner.run(
         work,                        # 后台线程执行，禁止触碰任何 QWidget

@@ -1,6 +1,6 @@
 # 图片创作｜开发文档
 
-**状态**　第一阶段已接入主窗。编号对应[需求分析](requirements.md)第 3 节。图片专项测试位于 [tests/image_creation](../../tests/image_creation/test_image_creation.py)，详见[开发日志](../../DEVLOG.md)。
+**状态**　第一阶段已接入主窗。编号对应[需求分析](requirements.md)第 3 节。图片专项测试位于 [tests/image_creation](../../tests/image_creation/test_image_creation.py)。
 
 ## 验证记录（2026-12-18）
 
@@ -90,6 +90,6 @@
 
 - 对照图 01～09 逐项记录通过、未通过或未验证。分别标明模拟测试、真实 ComfyUI 和打包后验证的环境与证据。
 - 回归[主窗测试](../../tests/common/test_app_shell.py)、[短视频工作流](../../tests/short_video/test_comfyui_video.py)和[资产生图](../../tests/short_video/test_asset_image_generation.py)，确认切换、停止、设置隔离和旧项目用图保持原行为。
-- 按实际交付更新主文档、功能边界和用户指南。只有执行过的测试与完成的变更进入[开发日志](../../DEVLOG.md)。
+- 核对[快速开始](../../README.md#图片创作)与实际操作一致，并按[维护规则](../development.md#6-文档维护)记录执行过的验证及其限制。
 
 后续会话、Agent 与跨模块协作见[架构设计](architecture.md)。这些能力不作为本期完成条件。
