@@ -75,3 +75,21 @@ def test_discussion_uses_whole_current_conversation_and_explicit_quote():
     session.draft = " "
     with pytest.raises(ValueError, match="问题"):
         discussion_messages(session)
+
+
+def test_selected_chapter_uses_its_outline_and_scenes_without_later_scenes(book):
+    book.texts["scenes"] = (
+        "全书说明：不写回忆。\n## 第 1 章 渡船\n上一章内容\n### 第2章：江岸\n第二章大纲\n"
+        "第 3 章 入冬\n未来大纲\n【第 1 章场景】\n上一章场景\n【第 2 章场景】\n"
+        "### 场景 1\n沈宁推车\n### 场景 2\n过江\n【第 3 章场景】\n未来场景"
+    )
+    actual = build_messages(book, "chapters", 2)[-1].content
+    assert all(x in actual for x in ("全书说明", "第二章大纲", "沈宁推车", "过江", "开篇标记"))
+    assert not any(x in actual for x in ("上一章内容", "上一章场景", "未来大纲", "未来场景"))
+    with pytest.raises(ValueError, match="场景规划.*第 4 章"):
+        build_messages(book, "chapters", 4)
+
+
+def test_freeform_plan_is_preserved(book):
+    book.texts["scenes"] = "序幕\n让人想起第 1 章的事。\n第一章里的人继续赶路。"
+    assert book.texts["scenes"] in build_messages(book, "chapters", 2)[-1].content

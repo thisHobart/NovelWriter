@@ -111,10 +111,16 @@ def display_value(value):
 _CHAPTER = re.compile(r"(?:^|[_\-\s])(?:chapter|ch)[_\-\s]*(\d+)(?=$|[_\-\s])", re.I)
 
 
+def chapter_number(stem: str) -> int | None:
+    """只认明确的章号，忽略幕名里的数字，如 scenes_6-act_structure_beginning_ch1。"""
+    match = _CHAPTER.search(stem) or re.search(r"第[_\-\s]*(\d+)[_\-\s]*章", stem)
+    return int(match[1]) if match else None
+
+
 def _later_stage_label(relative, name):
     """故事结构、场景规划、章节正文的文件名，用各页面上的叫法；认不出的返回 None。"""
     stem = PurePosixPath(name).stem
-    chapter = _CHAPTER.search(stem)
+    chapter = chapter_number(stem)
     if relative.startswith("story/structure/"):
         if name == "structure_contract.json":
             return "故事结构 · 结构登记表"
@@ -127,9 +133,9 @@ def _later_stage_label(relative, name):
             from core.localization import structure_file_label
             return structure_file_label(relative)
         if stem.startswith("scenes_") or "/detailed_scene_plans/" in relative:
-            return f"第 {int(chapter.group(1))} 章场景" if chapter else None
+            return f"第 {chapter} 章场景" if chapter else None
     if relative.startswith("story/content/") and chapter:
-        return f"第 {int(chapter.group(1))} 章正文"
+        return f"第 {chapter} 章正文"
     return None
 
 

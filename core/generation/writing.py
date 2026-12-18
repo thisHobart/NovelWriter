@@ -1,6 +1,8 @@
 """只把作者保存的材料组装成一次请求。相同的消息供预览和发送使用。"""
 from __future__ import annotations
 
+import re
+
 from core.generation.novel import MATERIALS, PARAMETERS, STAGES, Conversation, Message, Novel
 
 INSTRUCTIONS = {
@@ -46,6 +48,38 @@ def _block(label: str, text: str) -> str:
     return f"【{label}】\n{text}"
 
 
+# 新规划使用“第 1 章”，旧目录合并后会有独立的“【第 1 章场景】”。
+CHAPTER_HEADING = re.compile(
+    r"(?m)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?(?:【)?第[ \t]*([0-9]+)[ \t]*章"
+    r"(?=[ \t：:、.·｜|\-*】\r\n]|场景】|$)"
+)
+PLAN_GROUP = re.compile(r"(?m)(?=^【(?:章节大纲 · [^】\n]+|第 [0-9]+ 章场景)】)")
+
+
+def chapter_plan(text: str, chapter: int) -> str:
+    """保留全书说明及同章的大纲、场景。自由格式的规划不猜测分段。"""
+    sections = []
+    found = structured = False
+    for group in PLAN_GROUP.split(text):
+        headings = list(CHAPTER_HEADING.finditer(group))
+        if not headings:
+            sections.append(group)
+            continue
+        structured = True
+        # 旧作每一幕的大纲有独立标题和说明，只保留本章所在的那一幕。
+        selected = [i for i, match in enumerate(headings) if int(match[1]) == chapter]
+        if not selected:
+            continue
+        found = True
+        sections.append(group[:headings[0].start()])
+        for i in selected:
+            end = headings[i + 1].start() if i + 1 < len(headings) else len(group)
+            sections.append(group[headings[i].start():end])
+    if structured and not found:
+        raise ValueError(f"请先在场景规划中补充并保存第 {chapter} 章的大纲和场景")
+    return "".join(sections)
+
+
 def build_messages(book: Novel, stage: str, chapter: int = 1) -> tuple[Message, ...]:
     """无文件访问、无模型调用。只在请求材料时检查依赖，不推算阶段状态。"""
     target_key(stage, chapter)
@@ -62,7 +96,11 @@ def build_messages(book: Novel, stage: str, chapter: int = 1) -> tuple[Message, 
     lines = [f"{label}：{parameters[key]}" for key, label in PARAMETERS.items()
              if parameters[key].strip() and not (key == "genre" and parameters[key] == "不限")]
     parts = [_block("作品参数", "\n".join(lines))]
-    parts.extend(_block(STAGES[key], book.texts[key]) for key in required)
+    for key in required:
+        text = book.texts[key]
+        if key == "scenes":
+            text = chapter_plan(text, chapter)
+        parts.append(_block(STAGES[key], text))
     if stage == "chapters":
         for number in sorted(book.chapters):
             if number < chapter and book.chapters[number].strip():

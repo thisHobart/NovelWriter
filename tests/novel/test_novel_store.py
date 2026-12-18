@@ -6,6 +6,7 @@ import pytest
 from core.generation import novel_store
 from core.generation.novel import Conversation, Message, Novel, RequestRecord, Usage
 from core.generation.novel_store import FILENAME, ProjectFile
+from core.generation.writing import chapter_plan
 
 
 def test_round_trip_all_materials_and_discussion(tmp_path):
@@ -161,3 +162,48 @@ def test_flat_legacy_and_short_story(tmp_path):
     assert book.parameters["genre"] == "科幻"
     assert book.chapters == {1: "短篇正文"}
     assert book.provider == "hosted-llm"
+
+
+def test_legacy_plan_orders_across_acts_and_selects_the_matching_outline(tmp_path):
+    files = {
+        "structure/character_arcs.json": '{"goal": "找回父亲"}',
+        "structure/faction_arcs.md": "封锁渡口",
+        "structure/faction_arcs.json": '{"goal":"其他版本"}',
+        "planning/chapter_outlines/chapter_outlines_6-act_structure_rising_action.md":
+            "第 6 章 失踪\n大纲六",
+        "planning/chapter_outlines/chapter_outlines_6-act_structure_first_climax.md":
+            "幕说明\n第 10 章 到站\n大纲十\n第 11 章 出走\n大纲十一",
+        "planning/detailed_scene_plans/scenes_6-act_structure_first_climax_ch11.md": "场景十一",
+        "planning/detailed_scene_plans/scenes_6-act_structure_rising_action_ch6.md": "场景六",
+        "planning/detailed_scene_plans/scenes_6-act_structure_rising_action_ch6.json": '"其他版本"',
+        "planning/detailed_scene_plans/scenes_6-act_structure_first_climax_ch10.json":
+            '[{"description": "石阶下积了水"}]',
+        "planning/detailed_scene_plans/chapter_contract_ch10.json": '"旧契约"',
+    }
+    for rel, text in files.items():
+        path = tmp_path / "story" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf8")
+    _, book = ProjectFile.open(tmp_path)
+    assert "找回父亲" in book.texts["structure"] and "封锁渡口" in book.texts["structure"]
+    assert "其他版本" not in str(book.texts)
+    scenes = book.texts["scenes"]
+    assert scenes.index("场景六") < scenes.index("石阶下积了水") < scenes.index("场景十一")
+    assert "旧契约" not in scenes
+    six = chapter_plan(scenes, 6)
+    assert "大纲六" in six and "场景六" in six and "幕说明" not in six
+    assert six.count("【章节大纲") == 1
+    ten = chapter_plan(scenes, 10)
+    assert "幕说明" in ten and "到站" in ten and "石阶下积了水" in ten
+    assert not any(text in ten for text in ("出走", "大纲六", "场景六", "场景十一"))
+    assert ten.count("【章节大纲") == 1
+
+
+def test_single_legacy_scene_keeps_its_chapter_number(tmp_path):
+    folder = tmp_path / "story/planning/detailed_scene_plans"
+    folder.mkdir(parents=True)
+    (folder / "scenes_第12章.md").write_text("江岸相见", encoding="utf8")
+    _, book = ProjectFile.open(tmp_path)
+    assert "江岸相见" in chapter_plan(book.texts["scenes"], 12)
+    with pytest.raises(ValueError, match="第 1 章"):
+        chapter_plan(book.texts["scenes"], 1)

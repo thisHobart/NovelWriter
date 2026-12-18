@@ -9,13 +9,13 @@ from core.common.api_providers import PROVIDER_LABELS
 from core.config.story_options import act_for_file
 from core.generation.novel import PARAMETERS, Conversation, Message, Novel
 from core.localization import zh_label
-from core.lore_localization import describe_value, file_label
+from core.lore_localization import chapter_number, describe_value, file_label
 
 
-def _order(path: Path) -> tuple:
+def _order(path: Path) -> tuple[bool, int, str]:
     act = act_for_file(path.stem.removeprefix("chapter_outlines_"))
-    return (act[0] if act else -1, [int(s) if s.isdigit() else s
-                                   for s in re.split(r"([0-9]+)", path.name)])
+    number = act[0] if act else chapter_number(path.stem)
+    return number is None, number or 0, path.name
 
 
 def read_legacy(root: Path) -> Novel:
@@ -38,7 +38,7 @@ def read_legacy(root: Path) -> Novel:
                 except json.JSONDecodeError:
                     pass  # 保留无法解析的旧文本，交给作者处理。
             blocks.append((file_label(path.relative_to(root).as_posix()), text))
-        if len(blocks) == 1:
+        if len(blocks) == 1 and not re.fullmatch(r"第 \d+ 章场景", blocks[0][0]):
             return blocks[0][1]
         return "\n\n".join(f"【{name}】\n{text}" for name, text in blocks)
 
@@ -68,13 +68,20 @@ def read_legacy(root: Path) -> Novel:
         lore / "characters.json", *sorted(lore.glob("background_*.md")),
         *sorted((lore / "backgrounds").glob("*.md")),
     ])
+    structure = story / "structure"
     book.texts["structure"] = join([
-        *sorted((story / "structure").glob("*.md"), key=_order),
+        *sorted(structure.glob("*.md"), key=_order),
+        *(structure / f"{arc}.json" for arc in ("character_arcs", "faction_arcs")
+          if not (structure / f"{arc}.md").is_file()),
         plans / "reconciled_locations_arcs.md",
     ])
+    scenes = plans / "detailed_scene_plans"
+    scene_files = list(scenes.glob("*.md"))
+    scene_files.extend(p for p in scenes.glob("scenes_*.json")
+                       if chapter_number(p.stem) and not p.with_suffix(".md").is_file())
     book.texts["scenes"] = join([
         *sorted((plans / "chapter_outlines").glob("*.md"), key=_order),
-        *sorted((plans / "detailed_scene_plans").glob("*.md"), key=_order),
+        *sorted(scene_files, key=_order),
         *sorted(plans.glob("scenes_short_story_*.md")),
     ])
     for path in (story / "content/chapters").glob("chapter_*.md"):
