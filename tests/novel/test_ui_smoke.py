@@ -23,7 +23,6 @@ from core.gui.pages.novel.parameters_page import ParametersPage  # noqa: E402
 from core.gui.pages.novel.scene_plan_page import ScenePlanPage  # noqa: E402
 from core.gui.pages.novel.story_options import LENGTH_OPTIONS  # noqa: E402
 from core.gui.pages.novel.structure_page import StructurePage  # noqa: E402
-from core.gui.pages.novel.workflow_page import WorkflowPage  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +33,7 @@ def app():
 
 
 @pytest.mark.parametrize("page_class", [
-    WorkflowPage, LorePage, StructurePage, ScenePlanPage, ChapterWritingPage,
+    LorePage, StructurePage, ScenePlanPage, ChapterWritingPage,
 ])
 def test_stage_pages_construct_and_refresh(app, page_class, tmp_path):
     page = page_class()
@@ -246,11 +245,15 @@ def test_quality_mode_is_chosen_on_chapter_page(app):
 def test_main_window_routes_between_pages(app):
     window = MainWindow()
     novel = window.novel
-    assert set(novel.pages) == {
-        "workflow", "parameters", "lore", "structure", "scenes", "chapters"}
-    for key in novel.pages:
-        novel._navigate(key)
+    expected = ["parameters", "lore", "structure", "scenes", "chapters"]
+    assert list(novel.pages) == list(novel.rail.rows) == expected
+    assert novel.stack.count() == len(expected)
+    assert novel.stack.currentWidget() is novel.parameters_page
+    assert novel.rail.rows["parameters"]._active
+    for key, row in novel.rail.rows.items():
+        row.clicked.emit(key)
         assert novel.stack.currentWidget() is novel.pages[key]
+        assert row._active
     # 被阻塞的阶段也允许进入，页面自己画阻塞空态
     novel._on_step_selected("blocked:scenes")
     assert novel.stack.currentWidget() is novel.pages["scenes"]
@@ -573,7 +576,7 @@ def test_failed_lore_result_explains_failure_and_opens_any_retained_candidate(ap
         assert any("没有可显示的原文" in label.text() for label in card.findChildren(QLabel))
 
 
-def test_workflow_explains_deepseek_balance_failure_and_restores_card_on_reopen(app, tmp_path, monkeypatch):
+def test_lore_explains_deepseek_balance_failure_and_restores_card_on_reopen(app, tmp_path, monkeypatch):
     import httpx
     from PySide6.QtCore import QEventLoop, QTimer
 
@@ -606,7 +609,8 @@ def test_workflow_explains_deepseek_balance_failure_and_restores_card_on_reopen(
     timer = QTimer()
     timer.setSingleShot(True)
     timer.timeout.connect(loop.quit)
-    novel.workflow_page.cards["lore"]._run.click()
+    novel.rail.rows["lore"].clicked.emit("lore")
+    novel.lore_page.generate_button.click()
     timer.start(5000)
     loop.exec()
     assert not novel.runner.busy
@@ -620,7 +624,7 @@ def test_workflow_explains_deepseek_balance_failure_and_restores_card_on_reopen(
 
     reopened = MainWindow()
     reopened.novel.parameters_page.output_dir_edit.setText(str(tmp_path))
-    reopened.novel.workflow_page.cards["lore"]._open.click()
+    reopened.novel.rail.rows["lore"].clicked.emit("lore")
     card, = _result_cards(reopened.novel.lore_page)
     assert _card_title(card) == "势力 · DeepSeek 账户余额不足"
     assert any("恢复账户余额" in label.text() for label in card.findChildren(QLabel))

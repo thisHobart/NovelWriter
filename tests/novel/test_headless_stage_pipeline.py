@@ -456,22 +456,20 @@ def test_stage_entry_methods_have_no_terminal_catch_all_wrapper():
             assert not broad, f"{filename}:{method.name} still swallows all exceptions"
 
 
-def test_full_workflow_runs_all_headless_stages_in_order(monkeypatch, tmp_path):
+@pytest.mark.parametrize("selected", ["lore", "structure", "scenes", "chapters"])
+def test_bound_step_only_runs_selected_stage_with_its_snapshot(monkeypatch, tmp_path, selected):
     seen = []
-    from core.gui.pages.novel import params_store
-    params_store.save(str(tmp_path), {"genre": "Sci-Fi"})
 
     def fake_run_stage(step, output_dir, model, parameters=None, report=None):
-        seen.append(step)
-        report(f"{step}-done", 1.0)
+        seen.append((step, parameters["genre"]))
         return {"step": step}
 
     monkeypatch.setattr(step_runner, "run_stage", fake_run_stage)
-    step_runner.full_workflow_work(str(tmp_path))(
-        lambda _text, _fraction: None
-    )
-
-    assert seen == ["lore", "structure", "scenes", "chapters"]
+    inputs = {"genre": "科幻"}
+    work = step_runner.step_work(selected, str(tmp_path)).bind_parameters(inputs)
+    inputs["genre"] = "悬疑"
+    assert work(lambda *_: None) == {"step": selected}
+    assert seen == [(selected, "科幻")]
 
 
 def _fake_lore_steps(monkeypatch, ran, draft_kinds=(), problem_kinds=(), problem_reason="attempt_limit"):
@@ -642,20 +640,6 @@ def test_using_the_stopped_result_as_is_runs_the_rest_and_clears_it(monkeypatch,
     assert accepted["issues"] == ["势力数量不对"]                # 问题照旧记着，只是不再算要处理
     assert not needs_attention(project, accepted)
     assert generation_label({"action": "continue", "options": options}) == "就用现在的，继续生成"
-
-
-def test_full_workflow_stops_after_a_world_setting_that_stopped_half_way(monkeypatch, tmp_path):
-    seen = []
-    from core.gui.pages.novel import params_store
-    params_store.save(str(tmp_path), {"genre": "Sci-Fi"})
-
-    def fake_run_stage(step, output_dir, model, parameters=None, report=None):
-        seen.append(step)
-        return {"step": step, "status": "needs_changes", "stopped": step == "lore"}
-
-    monkeypatch.setattr(step_runner, "run_stage", fake_run_stage)
-    step_runner.full_workflow_work(str(tmp_path))(lambda _text, _fraction: None)
-    assert seen == ["lore"]                                  # 故事结构不拿缺了的世界设定开跑
 
 
 def test_plain_repair_does_not_run_later_steps(monkeypatch, tmp_path):

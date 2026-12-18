@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 """小说创作：左侧步骤栏 + 页面堆栈。
 
-装配页面、在页面间跳转、把页面的任务请求交给自己的 TaskRunner、把工作流状态分发给
-步骤栏与总览页。业务逻辑一律在 services/ 与 core/ 里。主窗只通过 core.gui.feature 里
-约定的几件事和这里打交道。
+装配页面、处理跳转、把任务请求交给 TaskRunner，并在步骤栏显示各阶段状态。
+业务逻辑在 services/ 与 core/ 里。主窗通过 core.gui.feature 的约定与这里交互。
 """
 from __future__ import annotations
 
@@ -53,7 +52,6 @@ from core.gui.pages.novel.services.step_runner import GenerationWork
 from core.gui.pages.novel.stage_base import StagePage
 from core.gui.pages.novel.step_rail import StepRail, StepState
 from core.gui.pages.novel.structure_page import StructurePage
-from core.gui.pages.novel.workflow_page import WorkflowPage
 from core.gui.task_runner import TaskRunner
 
 if TYPE_CHECKING:
@@ -113,7 +111,7 @@ class NovelWorkspace(QWidget):
         layout.addWidget(self._splitter)
         self._wire()
         self._populate_backends()
-        self._navigate("workflow")
+        self._navigate("parameters")
         self.revision_panel.set_project(self.output_dir())
 
     def resizeEvent(self, event) -> None:
@@ -252,7 +250,6 @@ class NovelWorkspace(QWidget):
 
     # ================================================== 装配
     def _build_pages(self) -> None:
-        self.workflow_page = WorkflowPage()
         self.parameters_page = ParametersPage(
             get_backend=lambda: self.rail.backend_combo.currentText(),
             get_model=self.selected_model,
@@ -263,7 +260,6 @@ class NovelWorkspace(QWidget):
         self.chapter_page = ChapterWritingPage()
 
         for key, page in [
-            ("workflow", self.workflow_page),
             ("parameters", self.parameters_page),
             ("lore", self.lore_page),
             ("structure", self.structure_page),
@@ -275,13 +271,9 @@ class NovelWorkspace(QWidget):
 
     @property
     def stage_pages(self):
-        return [self.workflow_page, self.lore_page, self.structure_page,
-                self.scene_page, self.chapter_page]
+        return [self.lore_page, self.structure_page, self.scene_page, self.chapter_page]
 
     def _wire(self) -> None:
-        self.workflow_page.video_requested.connect(lambda: self.host.open_feature("video"))
-        self.runner.task_started.connect(lambda _: self.workflow_page.video_button.setEnabled(False))
-        self.runner.task_finished.connect(lambda: self.workflow_page.video_button.setEnabled(True))
         self.rail.step_selected.connect(self._on_step_selected)
         self.rail.configuration_requested.connect(self._configure_model)
         self.runner.progress.connect(self._on_task_progress)
@@ -502,7 +494,7 @@ class NovelWorkspace(QWidget):
     # ================================================== 路由
     def _current_key(self) -> str:
         current = self.stack.currentWidget()
-        return next((key for key, page in self.pages.items() if page is current), "workflow")
+        return next((key for key, page in self.pages.items() if page is current), "parameters")
 
     def _navigate(self, key: str) -> None:
         if key not in self.pages:
@@ -568,8 +560,7 @@ class NovelWorkspace(QWidget):
     def refresh_all(self, *, scene_checkpoint: bool = False) -> None:
         """产物或输出目录变化后的统一刷新入口。
 
-        页面 refresh() 里可能再发 artifacts_changed（总览页就是这么做的），
-        这里用一个重入标志挡掉，避免一次刷新变成一串磁盘扫描。
+        防止页面刷新时再次触发 artifacts_changed，导致重复扫描磁盘。
         """
         if self._refreshing:
             return
@@ -606,12 +597,11 @@ class NovelWorkspace(QWidget):
             page.lore_review_notice.setText("设定已修改，待核对。已有内容保留，可继续生成；请到「世界设定 → 待核对」查看影响范围。" if needs_review else "")
             page.lore_review_notice.setVisible(bool(needs_review))
         self.chapter_page.set_quality_mode(self.parameters_page.quality_mode())
-        self.workflow_page.set_states(states)
 
         current = self.stack.currentWidget()
         if current is self.scene_page and scene_checkpoint:
             self.scene_page.refresh(keep_action=True)
-        elif isinstance(current, StagePage) and current is not self.workflow_page:
+        elif isinstance(current, StagePage):
             current.refresh()
 
         if not self.runner.busy:

@@ -4,8 +4,8 @@ Run this before deciding whether to repair a project or re-plan it:
 
     python tools/diagnose_planning.py <项目目录>
 
-The workflow panel shows the first blocking defect; this shows all of them,
-grouped by kind, with the chapters each repair would rewrite.  A handful of
+The step rail shows the first blocking defect. This report groups all defects
+by kind and lists the chapters each repair would rewrite. A handful of
 defects is worth repairing in place; a defect in most chapters means the plan
 was produced before the contract gates existed and is cheaper to regenerate.
 """

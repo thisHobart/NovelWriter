@@ -698,5 +698,5 @@ def _lore_outcomes(context, result):
     result["status"] = ("draft" if any(item["disposition"] == "draft" for item in outcomes)
                         else "needs_changes" if any(item["status"] == "needs_changes" for item in outcomes)
                         else "unchecked" if any(item["status"] == "unchecked" for item in outcomes) else "complete")
-    # 整段生成停在半路：「运行完整流程」也要在这里停，不能拿缺了的世界设定去写故事结构。
+    # 标明世界设定是否中途停止，后续步骤由作者决定是否继续。
     result["stopped"] = bool(context.extras.get("lore_stopped"))

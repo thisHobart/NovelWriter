@@ -665,9 +665,8 @@ def validate_structure_sequence(contracts: Iterable[Dict[str, Any]]) -> None:
         return
 
     # 时间线编号的唯一性只在 v3 起才由生成过程保证。更早写下的契约每一份都撞车
-    # （见 validate_structure_contract 里的说明），而这个函数同时被流程门禁和总览
-    # 页的状态判定调用——对着已经定稿的项目报错，只会把它的结构那一步锁上，写完
-    # 的正文一个字也不会因此变好。所以旧档不查，新档必查。
+    # （见 validate_structure_contract 里的说明）。流程门禁和步骤栏的状态判定都会
+    # 调用这个函数，只检查新档，以免把已定稿的旧项目锁在结构阶段。
     versions = [int(contract.get("schema_version", 0) or 0) for contract in ordered]
     checks_unique_orders = all(
         version >= CHRONOLOGY_UNIQUE_ORDER_SINCE for version in versions

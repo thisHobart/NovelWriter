@@ -162,25 +162,28 @@ class VideoWork:
 
 def test_novel_task_runs_and_stops_from_the_status_bar(app, window):
     work = NovelWork()
-    novel(window).workflow_page.task_requested.emit(work, None, "生成中…", None)
+    novel(window).rail.rows["lore"].clicked.emit("lore")
+    novel(window).lore_page.run_task(work)
     wait_for(app, work.entered.is_set)
     assert novel(window).busy
-    assert not novel(window).workflow_page.video_button.isEnabled()
+    assert not novel(window).rail.config_button.isEnabled()
     window.status._stop.click()
     wait_for(app, lambda: not novel(window).busy)
     assert window.status._state._text.text() == "任务已取消"
-    assert novel(window).workflow_page.video_button.isEnabled()
+    assert novel(window).rail.config_button.isEnabled()
 
 
 def test_switching_features_remembers_pages_and_waits_for_running_tasks(app, window):
-    novel(window).workflow_page.video_button.click()
+    assert novel(window).stack.currentWidget() is novel(window).parameters_page
+    novel(window).rail.rows["lore"].clicked.emit("lore")
+    window.navigation.setCurrentIndex(1)
     workspace = video(window)
     assert workspace is not None and window.stack.currentWidget() is workspace
     assert novel(window).rail.isHidden()
     workspace.navigation["video_storyboard"].click()
     window.open_feature("novel")
     assert window.stack.currentWidget() is novel(window)
-    assert novel(window).stack.currentWidget() is novel(window).workflow_page
+    assert novel(window).stack.currentWidget() is novel(window).lore_page
     assert not novel(window).rail.isHidden()
     window.open_feature("video")
     assert workspace.right.currentWidget() is workspace.storyboard
@@ -197,17 +200,19 @@ def test_switching_features_remembers_pages_and_waits_for_running_tasks(app, win
 
     # A novel task keeps the window on the novel until it ends.
     novel_work = NovelWork()
-    novel(window).workflow_page.task_requested.emit(novel_work, None, "生成中…", None)
+    novel(window).lore_page.run_task(novel_work)
     wait_for(app, novel_work.entered.is_set)
-    window.open_feature("video")
+    window.navigation.setCurrentIndex(1)
     assert window.stack.currentWidget() is novel(window)
+    assert window.navigation.currentIndex() == 0
     novel_work.release.set()
     wait_for(app, lambda: not novel(window).busy)
 
 
 def test_closing_asks_while_a_task_runs_and_stops_it(app, window, monkeypatch):
     work = NovelWork()
-    novel(window).workflow_page.task_requested.emit(work, None, "生成中…", None)
+    novel(window).rail.rows["lore"].clicked.emit("lore")
+    novel(window).lore_page.run_task(work)
     wait_for(app, work.entered.is_set)
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
     kept = QCloseEvent()

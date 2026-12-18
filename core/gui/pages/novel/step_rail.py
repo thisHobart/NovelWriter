@@ -129,49 +129,6 @@ class StepRow(QWidget):
         super().mouseReleaseEvent(event)
 
 
-class OverviewRow(QWidget):
-    """侧栏顶部的「工作流总览」入口。它不是流程的一步，所以不带序号。"""
-
-    clicked = Signal()
-
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self._active = False
-        self.setCursor(Qt.PointingHandCursor)
-        self.setAttribute(Qt.WA_StyledBackground, True)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 8, 12, 8)
-        layout.setSpacing(9)
-
-        self._icon = QLabel()
-        self._icon.setFixedSize(15, 15)
-        self._icon.setPixmap(icons.pixmap("doc", theme.INK_600, 15))
-        self._label = QLabel("工作流总览")
-        layout.addWidget(self._icon)
-        layout.addWidget(self._label, 1)
-        self.set_active(False)
-
-    def set_active(self, active: bool) -> None:
-        self._active = active
-        background = theme.CANVAS if active else "transparent"
-        border = theme.LINE if active else "transparent"
-        weight = "600" if active else "400"
-        color = theme.INK_900 if active else theme.INK_600
-        self.setStyleSheet(
-            f"background: {background}; border: 1px solid {border};"
-            f"border-radius: 5px;"
-        )
-        self._label.setStyleSheet(
-            f"font-size: {theme.FS_MD}px; font-weight: {weight}; color: {color};")
-        self._icon.setPixmap(icons.pixmap("doc", color, 15))
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        if event.button() == Qt.LeftButton:
-            self.clicked.emit()
-        super().mouseReleaseEvent(event)
-
-
 class StepRail(QWidget):
     """完整侧栏：应用名 + 作品名 + 步骤列表 + 底部全局设置。"""
 
@@ -214,12 +171,6 @@ class StepRail(QWidget):
         steps_layout = QVBoxLayout(steps_widget)
         steps_layout.setContentsMargins(10, 16, 10, 10)
         steps_layout.setSpacing(2)
-
-        # 总览不属于流程的任何一步，单独放在最上面
-        self.overview_row = OverviewRow()
-        self.overview_row.clicked.connect(lambda: self.step_selected.emit("workflow"))
-        steps_layout.addWidget(self.overview_row)
-        steps_layout.addSpacing(10)
 
         caption = QLabel("创作流程")
         caption.setObjectName("SectionLabel")
@@ -273,7 +224,6 @@ class StepRail(QWidget):
             row.set_state(state)
 
     def set_active(self, key: str) -> None:
-        self.overview_row.set_active(key == "workflow")
         for row_key, row in self.rows.items():
             row.set_active(row_key == key)
 

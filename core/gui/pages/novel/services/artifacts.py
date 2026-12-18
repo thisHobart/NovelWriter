@@ -338,13 +338,3 @@ def expected_chapter_count(output_dir: str) -> int:
     if value:
         return int(value)
     return len(scene_plans(output_dir))
-
-
-# ============================================================ 汇总
-def stage_file_counts(output_dir: str) -> Dict[str, int]:
-    return {
-        "lore": lore_file_count(output_dir),
-        "structure": len(_listdir(os.path.join(output_dir, STRUCTURE_DIR), ".md")),
-        "scenes": len(scene_plans(output_dir)) + len(chapter_outlines(output_dir)),
-        "chapters": len(chapters(output_dir)),
-    }
