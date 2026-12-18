@@ -29,17 +29,17 @@ def app():
 
 @pytest.fixture
 def window(app, tmp_path, monkeypatch):
-    from core.gui.pages.novel import revision_panel
+    from core.common import api_providers as api
 
     ini = str(tmp_path / "workbench.ini")
     QSettings(ini, QSettings.IniFormat).setValue("last_project", str(tmp_path / "video"))
     monkeypatch.setattr(workbench_module, "QSettings", lambda *_: QSettings(ini, QSettings.IniFormat))
     # Offscreen, a question box would wait forever; tests that expect one replace this.
     monkeypatch.setattr(QMessageBox, "question", lambda *_: pytest.fail("unexpected question box"))
-    monkeypatch.setattr(revision_panel, "update_index", lambda *_: "语义索引已就绪")
+    monkeypatch.setattr(api, "get_config", lambda provider: api.APIConfig(
+        provider, "https://example.invalid/v1", "writer", "test"))
     window = MainWindow()
-    novel(window).parameters_page.load(str(tmp_path / "novel"))
-    novel(window).revision_panel.set_project(novel(window).output_dir())
+    assert novel(window).new_project(tmp_path / "novel")
     yield window
     for feature in (novel(window), video(window)):
         if feature is not None:
@@ -71,79 +71,28 @@ def wait_for(app, predicate):
     app.processEvents()
 
 
-def test_novel_chat_remains_mounted_and_recovers_project_drafts(app, window, tmp_path):
-    from core.gui.pages.novel.revision_panel import RevisionPanel
-
-    workspace = novel(window)
-    panel = workspace.revision_panel
-    workspace._on_output_dir_changed(workspace.output_dir())
-    window.show()
-    panel.new_button.click()
-    panel.input.setPlainText("还没发送的改稿要求")
-    for key in workspace.pages:
-        workspace._navigate(key)
-        assert workspace.revision_panel is panel and panel.isVisible()
-        assert panel.input.toPlainText() == "还没发送的改稿要求"
-    assert panel.flush()
-    reopened = RevisionPanel(workspace.selected_model, workspace._revision_context, lambda: True)
-    reopened.set_project(workspace.output_dir())
-    assert reopened.input.toPlainText() == "还没发送的改稿要求"
-    reopened.set_project(tmp_path / "another")
-    assert reopened.input.toPlainText() == ""
-    reopened.deleteLater()
-
-
-def test_novel_chat_can_send_preview_apply_and_undo_from_its_normal_controls(app, window, monkeypatch):
-    from pathlib import Path
-
-    from PySide6.QtGui import QTextCursor
-
-    from core.generation import revision_chat as chat
-
-    workspace = novel(window)
-    root = Path(workspace.output_dir())
-    workspace._on_output_dir_changed(str(root))
-    relative = "story/content/chapters/chapter_1.md"
-    path = root / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("雨下了三天。", encoding="utf-8")
-    workspace._navigate("chapters")
-    panel = workspace.revision_panel
-    prose = workspace.chapter_page.prose
-    block = prose.document().findBlockByNumber(1)
-    cursor = QTextCursor(block)
-    cursor.setPosition(block.position() + 5, QTextCursor.KeepAnchor)
-    prose.setTextCursor(cursor)
-    assert workspace._chapter_quote()["original"] == "雨下了三天"
-    monkeypatch.setattr(
-        chat.ai_helper, "send_conversation",
-        lambda *_: '{"reply":"让动作更具体。","replacement":"雨连下三天","related":[]}',
-    )
-    panel.quote_button.click()
-    panel.input.setPlainText("改得更紧凑")
-    panel.send.click()
-    wait_for(app, lambda: not panel.runner.busy)
-    assert path.read_text(encoding="utf-8") == "雨下了三天。"
-    assert panel.session["drafts"][0]["replacement"] == "雨连下三天"
-    panel.apply_button.click()
-    wait_for(app, lambda: not panel.runner.busy)
-    assert path.read_text(encoding="utf-8") == "雨连下三天。"
-    panel._undo(panel.session["drafts"][0]["receipt"])
-    wait_for(app, lambda: not panel.runner.busy)
-    assert path.read_text(encoding="utf-8") == "雨下了三天。"
-
-
 class NovelWork:
-    """Runs until released; reporting progress is where a stop request takes effect."""
+    """Hold one real novel page's task until released or cancelled."""
 
-    def __init__(self):
+    def __init__(self, window, monkeypatch):
+        from core.generation import text_model
+
         self.entered, self.release = threading.Event(), threading.Event()
+        monkeypatch.setattr(text_model, "complete", self)
+        workspace = novel(window)
+        workspace.parameters_page.idea_edit.setPlainText("渡口的最后一班船")
+        assert workspace.save()
+        workspace.rail.rows["world"].click()
+        workspace.generate_button.click()
 
-    def __call__(self, report):
+    def __call__(self, config, messages, token):
+        from core.generation.novel import RequestRecord, Usage
+        from core.generation.text_model import Reply
+
         self.entered.set()
-        while not self.release.wait(0.05):
-            report("生成中", -1)
-        return {}
+        while not self.release.wait(0.03):
+            token.raise_if_cancelled()
+        return Reply("渡口", RequestRecord(messages, config.provider, config.model, "", Usage(), "stop"))
 
 
 class VideoWork:
@@ -160,22 +109,21 @@ class VideoWork:
         return {"status": "succeeded"}
 
 
-def test_novel_task_runs_and_stops_from_the_status_bar(app, window):
-    work = NovelWork()
-    novel(window).rail.rows["lore"].clicked.emit("lore")
-    novel(window).lore_page.run_task(work)
+def test_novel_task_runs_and_stops_from_the_status_bar(app, window, monkeypatch):
+    work = NovelWork(window, monkeypatch)
     wait_for(app, work.entered.is_set)
     assert novel(window).busy
     assert not novel(window).rail.config_button.isEnabled()
     window.status._stop.click()
     wait_for(app, lambda: not novel(window).busy)
-    assert window.status._state._text.text() == "任务已取消"
+    assert window.status._state._text.text() == "已停止等待"
     assert novel(window).rail.config_button.isEnabled()
+    assert not novel(window).pages["world"].editor.toPlainText()
 
 
-def test_switching_features_remembers_pages_and_waits_for_running_tasks(app, window):
+def test_switching_features_remembers_pages_and_waits_for_running_tasks(app, window, monkeypatch):
     assert novel(window).stack.currentWidget() is novel(window).parameters_page
-    novel(window).rail.rows["lore"].clicked.emit("lore")
+    novel(window).rail.rows["characters"].click()
     window.navigation.setCurrentIndex(1)
     workspace = video(window)
     assert workspace is not None and window.stack.currentWidget() is workspace
@@ -183,7 +131,7 @@ def test_switching_features_remembers_pages_and_waits_for_running_tasks(app, win
     workspace.navigation["video_storyboard"].click()
     window.open_feature("novel")
     assert window.stack.currentWidget() is novel(window)
-    assert novel(window).stack.currentWidget() is novel(window).lore_page
+    assert novel(window).stack.currentWidget() is novel(window).pages["characters"]
     assert not novel(window).rail.isHidden()
     window.open_feature("video")
     assert workspace.right.currentWidget() is workspace.storyboard
@@ -199,20 +147,18 @@ def test_switching_features_remembers_pages_and_waits_for_running_tasks(app, win
     assert window.stack.currentWidget() is novel(window)
 
     # A novel task keeps the window on the novel until it ends.
-    novel_work = NovelWork()
-    novel(window).lore_page.run_task(novel_work)
+    novel_work = NovelWork(window, monkeypatch)
     wait_for(app, novel_work.entered.is_set)
     window.navigation.setCurrentIndex(1)
     assert window.stack.currentWidget() is novel(window)
     assert window.navigation.currentIndex() == 0
+    assert not window.status._stop.isHidden()
     novel_work.release.set()
     wait_for(app, lambda: not novel(window).busy)
 
 
 def test_closing_asks_while_a_task_runs_and_stops_it(app, window, monkeypatch):
-    work = NovelWork()
-    novel(window).rail.rows["lore"].clicked.emit("lore")
-    novel(window).lore_page.run_task(work)
+    work = NovelWork(window, monkeypatch)
     wait_for(app, work.entered.is_set)
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
     kept = QCloseEvent()
@@ -223,7 +169,7 @@ def test_closing_asks_while_a_task_runs_and_stops_it(app, window, monkeypatch):
     window.closeEvent(closed)
     assert closed.isAccepted()
     wait_for(app, lambda: not novel(window).busy)
-    assert window.status._state._text.text() == "任务已取消"
+    assert window.status._state._text.text() == "已停止等待"
 
 
 class ChooseService:
@@ -252,7 +198,9 @@ def test_each_feature_keeps_its_own_model_service(app, window, monkeypatch):
     monkeypatch.setattr(novel_workspace, "ModelConfigDialog", ChooseService)
     ChooseService.opened_with = []
     # The novel work in use was saved with DeepSeek.
-    novel(window)._restore_model("deepseek")
+    combo = novel(window).rail.model_combo
+    combo.setCurrentIndex(combo.findData("deepseek"))
+    assert novel(window).save()
     window.open_feature("video")
     workspace = video(window)
     assert workspace.model() == "deepseek"
@@ -275,6 +223,7 @@ def test_each_feature_keeps_its_own_model_service(app, window, monkeypatch):
     novel(window)._configure_model()
     assert novel(window).selected_model() == "hosted-llm"
     assert workspace.model() == "qwen" and video_status == [1]
+    assert novel(window).save()
     reopened = workbench_module.Workbench(window, inherit_model="hosted-llm")
     assert reopened.model() == "qwen"
     reopened.deleteLater()

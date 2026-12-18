@@ -157,6 +157,9 @@ class AppStatusBar(QWidget):
         if any(entry.result is None for entry in self._tasks.values()):
             self._task_notice = (title, detail)
             self.render_task()
+        elif self._timer.isActive() and not self._stop.isHidden():
+            # 单通道任务仍在运行。切换提示不能移除停止按钮或覆盖任务状态。
+            self._context.setText(title + (" · " + detail if detail else ""))
         else:
             {"error": self.set_error, "warning": self.set_dirty, "success": self.set_done}[
                 severity

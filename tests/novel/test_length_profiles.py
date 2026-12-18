@@ -247,29 +247,3 @@ def test_the_scene_writing_prompt_names_a_short_video_script(tmp_path):
                               novel_title="信")
     assert "请撰写悬疑短视频脚本《信》中的一个场景。" in text
     assert "每场约 500–800 字" in text
-
-
-@pytest.fixture(scope="module")
-def app():
-    pytest.importorskip("PySide6", reason="未安装 PySide6，跳过参数页的检查")
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
-
-
-def test_the_parameters_page_explains_the_chosen_length(app, tmp_path):
-    from core.gui.pages.novel.parameters_page import ParametersPage, length_hint
-
-    page = ParametersPage()
-    page.load(str(tmp_path))
-    assert [page.length_combo.itemText(i) for i in range(page.length_combo.count())] == [
-        "短篇小说", "中篇小说", "长篇小说", "短视频脚本"]
-    page.length_combo.setCurrentIndex(LENGTH_OPTIONS.index("Novel (Standard)"))
-    assert page.length_hint.text().startswith("全书约 10 万字，6 幕、约 30 章，每章 2–4 场，每场约 1000–1500 字；写 6 个势力、8 个人物。")
-    page.length_combo.setCurrentIndex(LENGTH_OPTIONS.index("Short Video Script"))
-    assert page.length_hint.text().startswith("全篇约 2000 字以内，一章写完，分 2–3 场，每场约 500–800 字；写 2 个势力、3 个人物。")
-    params = page.parameters()
-    assert params["story_length"] == "Short Video Script" and params["story_structure"] == "3-Act Structure"
-    assert (params["num_factions"], params["num_characters"]) == (2, 3)
-    assert length_hint("Novel (Epic)") == ""

@@ -57,15 +57,6 @@ _TEMPLATES = {
             'stroke-linecap="round" fill="none"/>',
 }
 
-# 阶段状态 -> 图标名与颜色，供步骤栏与状态栏共用
-STATE_ICONS = {
-    "complete": ("check", theme.SUCCESS),
-    "partial": ("half", theme.WARN),
-    "blocked": ("lock", theme.DANGER),
-    "running": ("spinner", theme.ACCENT),
-    "idle": ("empty", theme.INK_400),
-}
-
 _cache: dict[tuple[str, str, int], QPixmap] = {}
 
 
@@ -89,8 +80,3 @@ def pixmap(name: str, color: str = theme.INK_600, size: int = 16, dpr: float = 2
 
 def icon(name: str, color: str = theme.INK_600, size: int = 16) -> QIcon:
     return QIcon(pixmap(name, color, size))
-
-
-def state_pixmap(state: str, size: int = 16) -> QPixmap:
-    name, color = STATE_ICONS.get(state, STATE_ICONS["idle"])
-    return pixmap(name, color, size)

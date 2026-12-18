@@ -36,7 +36,6 @@ def tint(color: str, alpha: int = 26) -> str:
 RAIL_WIDTH = 248
 HEADER_HEIGHT = 64
 STATUSBAR_HEIGHT = 44
-INSPECTOR_WIDTH = 340
 CONTROL_HEIGHT = 32
 RADIUS = 4
 RADIUS_CARD = 6
@@ -57,24 +56,6 @@ FS_MD = 13
 FS_LG = 16
 FS_XL = 19
 
-# --- 语义映射（workflow_status 三态 + 运行中 / 未开始）--------------------
-STATE_COLORS = {
-    "complete": SUCCESS,
-    "partial": WARN,
-    "blocked": DANGER,
-    "running": ACCENT,
-    "idle": INK_400,
-}
-
-STATE_LABELS = {
-    "complete": "已完成",
-    "partial": "部分完成",
-    "blocked": "被阻塞",
-    "running": "进行中",
-    "idle": "未开始",
-}
-
-
 def build_qss() -> str:
     """全局样式表。控件通过 objectName / 动态属性选择样式变体。"""
     return f"""
@@ -91,6 +72,31 @@ QLabel#ProbeStatus {{ color: {INK_600}; font-size: {FS_SM}px; }}
 QLabel#ProbeStatus[state="success"] {{ color: {SUCCESS}; }}
 QLabel#ProbeStatus[state="error"] {{ color: {DANGER}; }}
 QWidget#Rail {{ background: {RAIL}; border-right: 1px solid {LINE}; }}
+QPushButton#NovelStep {{
+    text-align: left; padding: 0 14px; border: 1px solid transparent;
+    border-left: 3px solid transparent; color: {INK_600}; background: transparent;
+}}
+QPushButton#NovelStep:hover {{ background: {CANVAS}; color: {INK_900}; }}
+QPushButton#NovelStep:checked {{
+    background: {CANVAS}; color: {ACCENT}; font-weight: 600;
+    border: 1px solid {LINE}; border-left: 3px solid {ACCENT};
+}}
+QPlainTextEdit#NovelMaterial, QPlainTextEdit#NovelProse, QPlainTextEdit#NovelChatInput,
+QPlainTextEdit#NovelIdea, QSpinBox#NovelChapter {{
+    background: {CANVAS}; border: 1px solid {LINE}; border-radius: {RADIUS_CARD}px;
+    padding: 10px; selection-background-color: {ACCENT_TINT}; selection-color: {INK_900};
+}}
+QPlainTextEdit#NovelIdea {{ font-size: 14px; }}
+QPlainTextEdit#NovelMaterial {{ padding: 16px; font-size: 15px; }}
+QPlainTextEdit#NovelProse {{ padding: 22px; font-size: {FS_LG}px; }}
+QSpinBox#NovelChapter {{ padding: 4px 10px; min-height: 24px; }}
+QPlainTextEdit#NovelMaterial:focus, QPlainTextEdit#NovelProse:focus,
+QPlainTextEdit#NovelChatInput:focus, QPlainTextEdit#NovelIdea:focus,
+QSpinBox#NovelChapter:focus {{ border-color: {ACCENT}; }}
+QWidget#RevisionPanel {{ background: {CANVAS}; border-left: 1px solid {LINE}; }}
+QWidget#DiscussionHistory {{ background: {CANVAS}; }}
+QLabel#NovelUserMessage {{ background: {ACCENT_TINT}; border-radius: 5px; padding: 8px; }}
+QLabel#NovelQuote {{ background: {SURFACE}; border-left: 2px solid {ACCENT}; padding: 7px; }}
 QWidget#Header {{ background: {CANVAS}; border-bottom: 1px solid {LINE}; }}
 QWidget#StatusBar {{ background: {SURFACE}; border-top: 1px solid {LINE}; }}
 QWidget#Card, QFrame#Card {{

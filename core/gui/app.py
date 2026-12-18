@@ -6,10 +6,12 @@ import logging
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
+from core.common.api_providers import environment_file
 from core.gui import theme
 from core.gui.input_behavior import install_parameter_wheel_guard
 from core.gui.main_window import MainWindow
@@ -24,6 +26,7 @@ def _pick_ui_font() -> QFont:
 
 
 def create_app(argv: list[str] | None = None) -> tuple[QApplication, MainWindow]:
+    load_dotenv(environment_file())
     if sys.platform == "win32":
         from ctypes import windll
 

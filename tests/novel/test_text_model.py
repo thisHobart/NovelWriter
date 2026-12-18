@@ -84,8 +84,10 @@ def test_missing_usage_never_blocks_text_or_counts_as_zero(monkeypatch, usage, e
     if expected.actual is None:
         assert "未提供" in book.usage_label() and "累计 0" not in book.usage_label()
         assert book.missing_usage == 1
+        assert "估算" in book.usage_label() and book.total_tokens == 0
     else:
         assert book.total_tokens == expected.actual
+        assert "估算" not in book.usage_label()
 
 
 @pytest.mark.parametrize("text,reason,note", [

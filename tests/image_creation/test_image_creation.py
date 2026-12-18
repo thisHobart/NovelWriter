@@ -166,14 +166,10 @@ def test_recovery_without_duplicate_generation(failure):
 
 @pytest.fixture
 def studio(tmp_path, monkeypatch):
-    from core.gui.pages.novel import revision_panel
-
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(revision_panel, "update_index", lambda *_: "ok")
     monkeypatch.setattr(workspace, "QSettings",
                         lambda *_: QSettings(str(tmp_path / "test.ini"), QSettings.IniFormat))
     window = MainWindow()
-    window.novel.parameters_page.load(str(tmp_path / "novel"))
     window.navigation.setCurrentIndex(2)
     assert window.current is window.image and window.video is None
     assert not any(x.text() == "NovelWriter" for x in window.findChildren(QLabel))
@@ -200,7 +196,7 @@ def test_generate_edit_continue_and_save_selected(studio, tmp_path, monkeypatch)
     assert page.host.current is page
     assert page.host.navigation.currentIndex() == 2
     assert not page.host.status._stop.isHidden()
-    assert not page.host.novel.revision_panel._index_timer.isActive()
+    assert not page.host.novel.busy and page.host.novel.project is None
     wait(page)
     assert page.selected.result.data == server.results[0]
     for i, text in enumerate(["红伞", "夜景"]):

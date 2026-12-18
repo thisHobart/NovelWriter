@@ -49,12 +49,13 @@ def _messages(values: list, *, chat: bool = False) -> list[Message]:
 
 def _request(data: dict) -> RequestRecord:
     usage = Usage(**data["usage"])
-    for value in (usage.prompt, usage.completion, usage.total):
+    estimate = data.get("estimated_total")
+    for value in (usage.prompt, usage.completion, usage.total, estimate):
         if value is not None:
             _number(value)
     return RequestRecord(
         tuple(_messages(data["messages"])), _text(data["provider"]), _text(data["model"]),
-        _text(data["returned_model"]), usage, _text(data["finish_reason"]),
+        _text(data["returned_model"]), usage, _text(data["finish_reason"]), estimate,
     )
 
 

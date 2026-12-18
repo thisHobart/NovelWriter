@@ -68,8 +68,8 @@ class Usage:
             return f"{n:,}" if n is not None else "未提供"
 
         if self.prompt is None and self.completion is None:
-            return "Token " + show(self.total)
-        return f"Token  输入 {show(self.prompt)}  输出 {show(self.completion)}  合计 {show(self.actual)}"
+            return "Token 未提供" if self.total is None else f"接口 Token 合计 {self.total:,}"
+        return f"接口 Token  输入 {show(self.prompt)}  输出 {show(self.completion)}  合计 {show(self.actual)}"
 
 
 @dataclass(frozen=True)
@@ -80,6 +80,13 @@ class RequestRecord:
     returned_model: str
     usage: Usage
     finish_reason: str
+    estimated_total: int | None = None
+
+    def usage_label(self) -> str:
+        label = self.usage.label()
+        if self.usage.actual is None and self.estimated_total is not None:
+            label += f" · 估算 {self.estimated_total:,}"
+        return label
 
 
 @dataclass
@@ -95,6 +102,23 @@ class Novel:
     total_tokens: int = 0
     missing_usage: int = 0
 
+    def affected_by_edits(self, saved: Novel) -> list[str]:
+        """只在保存时提示已有下游材料，不修改它们或创建状态记录。"""
+        earlier_edit = self.parameters != saved.parameters
+        affected = []
+        for key in MATERIALS:
+            if earlier_edit and self.texts[key].strip():
+                affected.append(STAGES[key])
+            earlier_edit |= self.texts[key] != saved.texts[key]
+        if earlier_edit and any(text.strip() for text in self.chapters.values()):
+            affected.append(STAGES["chapters"])
+        elif self.chapters:
+            last = max(self.chapters)
+            if any(n < last and self.chapters.get(n) != saved.chapters.get(n)
+                   for n in self.chapters.keys() | saved.chapters.keys()):
+                affected.append("后续章节")
+        return affected
+
     def record(self, key: str, request: RequestRecord) -> None:
         self.requests[key] = request
         self.last_request = key
@@ -107,7 +131,7 @@ class Novel:
     def usage_label(self) -> str:
         if not self.last_request:
             return "Token 暂无记录"
-        recent = self.requests[self.last_request].usage.label()
+        recent = self.requests[self.last_request].usage_label()
         total = f"{self.total_tokens:,}" if self.total_tokens or not self.missing_usage else "—"
         suffix = "（不含缺失）" if self.missing_usage else ""
         return f"{recent}  ·  作品累计 {total}{suffix}"

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError
@@ -35,6 +36,12 @@ def _usage(response) -> Usage:
         return number if type(number) is int and number >= 0 else None
 
     return Usage(value("prompt_tokens"), value("completion_tokens"), value("total_tokens"))
+
+
+def _estimate(text: str) -> int:
+    """沿用项目的字符估算公式，不用于控制请求或累计实测值。"""
+    cjk = sum("\u3400" <= c <= "\u9fff" for c in text)
+    return math.ceil(cjk / 1.5 + (len(text) - cjk) / 4)
 
 
 async def _send(config: api.APIConfig, messages: tuple[Message, ...], token: CancelToken):
@@ -85,7 +92,12 @@ def complete(config: api.APIConfig, messages: tuple[Message, ...], token: Cancel
     choices = getattr(response, "choices", None)
     first = choices[0] if choices else None
     content = getattr(getattr(first, "message", None), "content", None)
+    text = content if isinstance(content, str) else ""
+    usage = _usage(response)
+    estimate = None
+    if usage.actual is None and text.strip():
+        estimate = _estimate("".join(m.content for m in messages)) + _estimate(text)
     record = RequestRecord(messages, config.provider, config.model,
-                           getattr(response, "model", "") or "", _usage(response),
-                           getattr(first, "finish_reason", "") or "")
-    return Reply(content if isinstance(content, str) else "", record)
+                           getattr(response, "model", "") or "", usage,
+                           getattr(first, "finish_reason", "") or "", estimate)
+    return Reply(text, record)
