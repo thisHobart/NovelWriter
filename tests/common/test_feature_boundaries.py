@@ -1,4 +1,4 @@
-"""Novel writing and short video are two features of one app: neither imports the other.
+"""Novel writing, short video and image creation are independent workspaces.
 
 Both may use the common layer, which knows neither of them. Only the app shell (main window
 and launcher) puts the features together, and only through each feature's entry module.
@@ -9,7 +9,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-SHORT_VIDEO = ("core/short_video", "core/gui/pages/short_video")
+SHORT_VIDEO = (
+    "core/short_video", "core/gui/pages/short_video",
+    "tools/asset_prompt_chat_eval", "tools/shot_chat_eval",
+)
+IMAGE = ("core/image_creation", "core/gui/pages/image_creation")
 COMMON = (
     "core/common",
     "core/utils",
@@ -28,6 +32,7 @@ DRIVERS = ("core/evaluation/lore_acceptance_probe.py",)
 SOURCES = ("main.py", "core", "agents", "tools")
 # The shell may reach into a feature only here.
 ENTRIES = {
+    "image": ("core.gui.pages.image_creation.workspace",),
     "short_video": ("core.gui.pages.short_video.workbench",),
     "novel": ("core.gui.pages.novel.workspace",),
 }
@@ -39,6 +44,8 @@ def area_of_path(relative: str) -> str:
 
     if under(SHORT_VIDEO):
         return "short_video"
+    if under(IMAGE):
+        return "image"
     if under(SHELL):
         return "shell"
     if under(COMMON):

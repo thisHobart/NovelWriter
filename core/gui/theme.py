@@ -206,6 +206,27 @@ QTabBar::tab {{
     font-size: {FS_SM}px;
 }}
 QTabBar::tab:selected {{ color: {INK_900}; font-weight: 500; border-bottom: 2px solid {ACCENT}; }}
+QTabBar#WorkspaceTabs::tab {{ height: 44px; font-size: {FS_MD}px; padding: 0 18px; }}
+QTabBar#WorkspaceTabs::tab:selected {{ color: {ACCENT}; font-weight: 600; }}
+QWidget#ImagePanel {{ background: {CANVAS}; border-right: 1px solid {LINE}; }}
+QWidget#ImageControls {{ background: {CANVAS}; }}
+QWidget#ImageControls QPlainTextEdit {{
+    background: {CANVAS}; border: 1px solid {LINE_STRONG}; border-radius: {RADIUS}px; padding: 7px;
+}}
+QWidget#ImageControls QPlainTextEdit:focus {{ border-color: {ACCENT}; }}
+QListWidget#ImageStrip {{
+    border: 1px solid {LINE}; border-radius: {RADIUS_CARD}px; background: {CANVAS};
+    font-size: {FS_SM}px;
+}}
+QListWidget#ImageStrip::item {{ padding: 3px; border: 1px solid transparent; border-radius: {RADIUS}px; }}
+QListWidget#ImageStrip::item:selected {{
+    border-color: {ACCENT}; color: {ACCENT}; background: {ACCENT_TINT};
+}}
+QPushButton[imageChoice="true"] {{ padding: 0 4px; }}
+QPushButton[imageChoice="true"]:checked {{
+    border: 1px solid {ACCENT}; background: {ACCENT_TINT}; color: {ACCENT}; font-weight: 600;
+}}
+QPushButton#ImageRun {{ height: 40px; font-size: {FS_MD}px; }}
 QTabBar::tab:hover:!selected {{ color: {INK_900}; }}
 
 /* --- 进度条 ------------------------------------------------------------ */

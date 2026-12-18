@@ -13,6 +13,12 @@ from PySide6.QtSvg import QSvgRenderer
 from core.gui import theme
 
 _TEMPLATES = {
+    "novel": '<path d="M1.5 3Q5 2 8 4Q11 2 14.5 3V13Q11 12 8 14Q5 12 1.5 13ZM8 4V14" stroke="{c}" stroke-width="1.3" fill="none"/>',
+    "video": '<path d="M2 4H10V12H2ZM10 7L14 4V12L10 9Z" stroke="{c}" stroke-width="1.3" fill="none" stroke-linejoin="round"/>',
+    "image": '<rect x="1.5" y="2" width="13" height="12" rx="2" stroke="{c}" stroke-width="1.3" fill="none"/><circle cx="5.4" cy="5.7" r="1.3" fill="{c}"/><path d="M2 12L6 9L8 11L11 7L14 10" stroke="{c}" stroke-width="1.3" fill="none"/>',
+    "spark": '<path d="M6 3L7.6 7.4L12 9L7.6 10.6L6 15L4.4 10.6L.5 9L4.4 7.4ZM12 0V6M9 3H15" stroke="{c}" stroke-width="1.3" fill="none" stroke-linejoin="round"/>',
+    "edit": '<path d="M2 14L3 10L12 1L15 4L6 13ZM10 3L13 6" stroke="{c}" stroke-width="1.3" fill="none" stroke-linejoin="round"/>',
+    "save": '<path d="M8 1V11M4 7L8 11L12 7M2 10V14H14V10" stroke="{c}" stroke-width="1.4" fill="none" stroke-linejoin="round"/>',
     "check": '<path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="{c}" stroke-width="1.6" '
              'stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
     "half": '<circle cx="8" cy="8" r="5.2" stroke="{c}" stroke-width="1.6" fill="none"/>'

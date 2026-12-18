@@ -1,4 +1,4 @@
-"""How the app window and its two features (novel writing, short video) talk to each other.
+"""How the app window and its workspaces talk to each other.
 
 The window shows one feature at a time above the shared status bar. It knows a feature only
 through ``Feature``, and a feature knows the window only through ``FeatureHost``, so either
@@ -20,7 +20,7 @@ class FeatureHost(Protocol):
     status: AppStatusBar
 
     def open_feature(self, name: str) -> None:
-        """Switch to the named feature (``"novel"`` or ``"video"``), as 「短视频」 does."""
+        """Switch to novel, video or image."""
 
     def model_settings_saved(self) -> None:
         """Model-service addresses or keys were saved; every feature updates what it shows."""
