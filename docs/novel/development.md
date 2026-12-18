@@ -30,7 +30,7 @@
 # 只跑小说的测试
 .\venv\Scripts\python.exe -m pytest tests/novel -q
 
-# 全量回归（含两个功能的边界检查）
+# 全量回归（含工作区依赖检查）
 .\venv\Scripts\python.exe -m pytest tests -q --tb=short
 
 # 不花调用的规划检查：只读，不调用模型；加 --chapters 逐章列一行
@@ -77,6 +77,6 @@
 
 ## 4. 约定
 
-- 小说代码不引用短视频代码；两边都要用的放共用层，见[两个功能的边界](../feature_boundaries.md)。
+- 小说代码不引用其他工作区内部实现。共用能力的归属见[项目架构](../architecture.md#2-依赖边界)，工程检查见[项目开发文档](../development.md)。
 - 界面不直接调模型，生成一律经过 `stage_pipeline` 的两个入口。
 - 改动后更新这四份文档里对应的部分；文档只写当前实现，过程和验收写进 [DEVLOG](../../DEVLOG.md)，条目标题标【小说】，内容写简短。

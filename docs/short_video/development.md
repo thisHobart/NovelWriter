@@ -98,6 +98,8 @@ Qt 布局注意：控件加入已显示的父控件后要等排队的显示事�
 
 ### 4.1 资产生图批次
 
+本节仅维护短视频资产视图与 Images API 的批量生成。独立 H3 生图与编辑的[开发计划](../image_creation/development.md)另行维护。若调整共用通信代码，需回归本节的资产生图以及第 4 节的视频任务，核对配置和结果仍按原项目隔离。
+
 ImageGenerationService 从已有结果列视图，ImageGenerationWork 单次 asyncio 运行内用 Semaphore 限并发；不为每张图调用 TaskRunner，不使用文字质量修订循环。图片配置仅启动新请求时检查；响应处理无需调用生图模型。同步文件写入保持短事务，后台线程不访问 QWidget，UI 在活动生图期间只读刷新表格。
 
 媒体生图清单维护逐项状态和当前图片绑定，响应先落盘再解码／下载；固定 image_id 保证进程在响应、图片文件或关联提交处退出后可重放。冻结输入校验与实际请求、来源指纹一致，来源变化时不得把旧任务结果绑定到新提示词。关联提交持有项目锁再持有媒体锁，避免与人工编辑竞态。
@@ -196,13 +198,7 @@ missing与null分别标记。reference使用同样的定位信息；syntax沿用
 
 ## 6. 打包与变更约定
 
-Windows 单文件构建入口：
-
-```powershell
-.\venv\Scripts\python.exe -m PyInstaller NovelWriter.spec
-```
-
-`NovelWriter.spec` 包含分镜 Skill、两份 H3 工作流 JSON 和 MCP 依赖。新增运行资源时同步检查打包清单；源码运行成功不能代替安装包资源验证。
+Windows 构建命令见[项目开发文档](../development.md#5-windows-打包)。短视频打包需核对分镜 Skill、H3 与 SCAIL-2 工作流 JSON 和 MCP 依赖。新增运行资源时同步检查打包清单，并在打包版本中验证。
 
 维护时保持以下约定：
 

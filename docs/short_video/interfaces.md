@@ -336,7 +336,7 @@ review.check_candidate 分别检查故事因果与已有结果、视频声画容
 |---|---|
 | MediaConfig.load / save | 按项目读取／保存 base_url、workflows、selected_workflow_id；每项包含 workflow_id、name、graph。读取时校验项目配置格式 |
 | parse_video_workflow(graph) | 从已保存的 API JSON 适配有效图片、提示词、参数和唯一 SaveVideo |
-| MediaRepository.import_image(path, source=None) | 导入 PNG／JPEG／WebP，保存独立文件、哈希、原文件名及来源；供手动导图与后续图片工作流共用 |
+| MediaRepository.import_image(path, source=None) | 将 PNG／JPEG／WebP 导入当前短视频项目，保存独立文件、哈希、原文件名及来源 |
 | MediaService.prepare_video(images, prompt, workflow_id=None, parameters=None, target=None, request_id=None) | images 为图片位置标识到 image_id 或 None 的映射；所有模板过滤 None，按实际选图裁剪参考输入及首尾引导，至少选一张。parameters 为参数键到类型值；只读校验并冻结实际输入，不提交 GPU 工作 |
 | MediaWork(output_dir, command) | 符合 VideoTask 调用约定，通过现有 TaskRunner 执行并报告状态 |
 | MediaWork(output_dir, job_id=...) | 查询同一远程任务或重新取回结果，不再次提交 |
@@ -345,7 +345,7 @@ review.check_candidate 分别检查故事因果与已有结果、视频声画容
 
 无需先生成分镜或完整 PromptBundle。target 可记录 storyboard_version_id 与 shot_id，不作为生成的前置条件；实际提示词来自 UI 中单独可编辑的视频文字。普通聊天、文字编辑保存和文字 Agent Loop 不触发媒体生成。
 
-后续图片工作流取回图片后可调用 import_image(path, source={kind: image_workflow, job_id: ...})，返回与手动导入相同的 image_id 与文件记录。当前资产生图通过独立 Images API 实现，复用媒体存储，见第11节；不通过 ComfyUI 图片工作流提交。
+资产生图通过独立 Images API 实现，复用短视频媒体存储，见第 11 节。[图片创作接口](../image_creation/interfaces.md)自行取回和保存图片，第一阶段不自动调用短视频导入或绑定接口。用户仍可通过现有入口手动导入已另存的图片。
 
 ### 10.2 工作流与 MCP 工具
 
