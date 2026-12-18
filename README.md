@@ -6,7 +6,7 @@ NovelWriter 是一个基于 Python 的综合性创作应用，借助大语言模
 
 项目还提供智能体框架，支持多代理协同、多级质量审阅，以及统一的多后端 LLM 接口，可以将请求路由到托管 API 或本地 CLI 工具。
 
-软件里有两个功能：**小说创作**和**短视频脚本**（网文视频推广）。两者互不连接，各自有页面、后台任务、保存和模型服务选择，可以分别改进；共用的只有模型服务的地址和密钥、后台任务、状态栏等基础部分。代码怎么分、主窗和功能之间约定了什么，见[两个功能的边界](docs/feature_boundaries.md)。
+顶部提供**小说创作**、**短视频脚本**和[图片创作](docs/user_guide.md#图片创作)三个并列入口。图片创作通过 ComfyUI 运行 MiniMax H3 图片工作流，可从文字或本地图片开始，连续修改并另存 PNG。各工作区与主窗的关系见[项目架构](docs/architecture.md)。
 
 ## 题材
 
@@ -25,7 +25,7 @@ NovelWriter 是一个基于 Python 的综合性创作应用，借助大语言模
 
 ## 核心功能
 
-首页提供「切换到短视频脚本」：进入 v2 网文视频推广工作台，支持文章导入、两阶段改写、可编辑分镜、资产提示词、左侧 LLM 对话及 Markdown 导出。在“提示词 → 镜头”可手动导图，粘贴 API JSON 配置并选择工作流，经内置 MCP 调用本地 ComfyUI 生成并播放参考图或首尾帧视频；资产生图暂未接入。功能、验证与设计入口见[短视频模块文档](docs/short_video/README.md)，维护约定见[编码 Prompt](docs/short_video/coding_prompt.md)。
+首页提供「切换到短视频脚本」，支持文章导入、两阶段改写、可编辑分镜、资产提示词、左侧 LLM 对话及 Markdown 导出。「提示词 → 资产图片」可按视图调用 Images API 生图。「提示词 → 镜头」可手动导图，选择工作流后通过本地 ComfyUI 生成视频，用系统播放器打开。详见[短视频交互设计](docs/short_video/interaction.md)和[开发文档](docs/short_video/development.md)。
 
 小说创作的结构、接口、界面行为和开发验证见 [docs/novel/](docs/novel/architecture.md) 下的四份文档。
 
@@ -108,12 +108,13 @@ NovelWriter 是一个基于 Python 的综合性创作应用，借助大语言模
 
 ## 文档
 
-- **[用户指南](./docs/user_guide.md)**：应用使用步骤说明
-- **[详细文档](./docs/README.md)**：完整的技术文档、工作流说明和文件格式说明
+- **使用软件**　[用户指南](docs/user_guide.md) · [工作流程](docs/workflow.md) · [项目文件](docs/file_formats.md)
+- **了解项目**　[需求分析](docs/requirements.md) · [架构设计](docs/architecture.md) · [交互设计](docs/interaction.md) · [接口设计](docs/interfaces.md) · [开发文档](docs/development.md)
+- **修改具体模块**　从[文档索引](docs/README.md#模块级文档)进入小说、短视频或图片创作的专项说明。
 
 ## 故事生成流程
 
-NovelWriter 提供小说创作与短视频脚本两个工作区。
+三个工作区的操作流程见[工作流程](docs/workflow.md)。
 
 ### GUI 工作流
 
@@ -148,9 +149,9 @@ NovelWriter 提供小说创作与短视频脚本两个工作区。
 
 ### 短视频脚本
 
-从首页切换到短视频脚本，按原文 → 小说推文 → 视频推广文案 → 分镜 → 资产与镜头提示词继续。文字生成使用 Agent Loop，默认首次生成后最多再修改生成两次；达到上限保留最新候选供手动编辑。左侧为纯聊天，不自动附加项目文档或修改稿件。图生视频另由媒体任务执行，可直接手动导图，不依赖文字阶段完成；默认连接本地 ComfyUI 8188，工作流设置位于顶部“服务配置”。
+从首页切换到短视频脚本，按原文 → 小说推文 → 视频推广文案 → 分镜 → 资产与镜头提示词继续。左侧对话可附带当前页面资料，用户可以核对后应用分镜修改建议或首尾帧候选。图生视频由独立媒体任务执行，可直接手动导图。工作流设置位于顶部「服务配置」。
 
-当前说明见[文档索引](./docs/README.md)和[短视频工作台](./docs/short_video/README.md)；开发历史统一见[开发日志](./DEVLOG.md)。
+当前说明见[文档索引](./docs/README.md)和[短视频工作台架构](./docs/short_video/architecture.md)，开发历史统一见[开发日志](./DEVLOG.md)。
 
 ## 技术架构
 

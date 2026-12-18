@@ -1,31 +1,38 @@
 # NovelWriter 文档
 
-更新日期：2026-11-25。此索引仅列当前保留的功能说明；开发历史集中在根目录开发日志。
+当前版本提供**小说创作**、**短视频脚本**和**图片创作**。查找已有功能从使用指南开始，规划或开发功能从下方项目级文档开始。
 
 ## 使用与配置
 
-- [用户指南](user_guide.md)：启动、模型配置、小说创作与短视频脚本入口。
-- [工作流程](workflow.md)：两部分的输入、生成、编辑与保存关系。
-- [模型服务配置](API_CONFIGURATION.md)：服务商、接口地址、密钥与模型配置。
-- [项目文件](file_formats.md)：当前作品目录与保存格式。
-- [两个功能的边界](feature_boundaries.md)：小说与短视频各自的代码位置、共用层、主窗约定、共用界面规则、模型选择和测试目录。
+[用户指南](user_guide.md) · [当前工作流程](workflow.md) · [模型服务配置](API_CONFIGURATION.md) · [项目文件与保存格式](file_formats.md)
 
-## 小说创作
+## 项目级文档
 
-- [架构设计](novel/architecture.md)：分层、数据流和关键决定。
-- [接口设计](novel/interfaces.md)：阶段调用、作品参数、作品文件。
-- [交互设计](novel/interaction.md)：各页面的按钮与状态。
-- [开发文档](novel/development.md)：代码入口、测试和质量评估命令。
+| 需要解决的问题 | 主文档 | 主要内容 |
+|---|---|---|
+| 软件服务于谁，哪些需求本期交付？ | [需求分析](requirements.md) | 产品目标、范围、整体验收场景与未决事项 |
+| 新能力放在哪一层？ | [架构设计](architecture.md) | 主窗、工作区、共用层、任务与数据归属 |
+| 用户如何在工作区之间操作？ | [交互设计](interaction.md) | 入口、切换、未保存内容、状态栏与控件 |
+| 工作区如何接入主窗？ | [接口设计](interfaces.md) | 生命周期、后台任务、状态反馈和配置通知 |
+| 如何启动、修改、验证与发布？ | [开发文档](development.md) | 工程位置、依赖检查、测试、工作区接入和打包 |
 
-## 短视频脚本
+## 模块级文档
 
-[工作台说明](short_video/README.md) 包含 [架构](short_video/architecture.md)、[接口](short_video/interfaces.md)、[交互](short_video/interaction.md)、[开发文档](short_video/development.md) 和 [编码约束](short_video/coding_prompt.md)。
+| 工作区 | 需求或现有流程 | 架构 | 交互 | 接口 | 开发与验证 |
+|---|---|---|---|---|---|
+| 小说创作 | [现有流程](workflow.md#小说创作) | [阶段与产物](novel/architecture.md) | [页面操作](novel/interaction.md) | [阶段和作品文件](novel/interfaces.md) | [开发与质量评估](novel/development.md) |
+| 短视频脚本 | [现有流程](workflow.md#短视频脚本) | [工作台与任务](short_video/architecture.md) | [编辑、对话与媒体](short_video/interaction.md) | [内容和媒体](short_video/interfaces.md) | [开发与验证](short_video/development.md) |
+| 图片创作 | [需求与验收](image_creation/requirements.md) | [工作区边界](image_creation/architecture.md) | [生成、改图和另存](image_creation/interaction.md) | [H3 工作流](image_creation/interfaces.md) | [开发与验证](image_creation/development.md) |
 
-[会话存储与上下文](short_video/conversation_management.md)说明独立模块边界与接入状态。
+短视频的「资产图片」按资产视图生图，「镜头」使用图片生成视频。独立图片创作支持用户直接从文字或本地底图开始，无需建立短视频项目。
 
-当前流程为原文 → 小说推文 → 视频推广文案 → 分镜 → 资产与镜头提示词。Agent Loop 在后台检查和有限修改，左侧对话只提供建议。
+## 文档维护规则
 
-## 维护记录
+| 变更类型 | 应更新的地方 |
+|---|---|
+| 新增工作区、改变数据归属或主窗行为 | 先在项目级说明目标、边界和整体验收，再在所属模块展开业务细节 |
+| 单个模块新增能力 | 在模块目录记录需求与验收，按影响更新架构、交互、接口或开发说明。公共约定不变时无需重复编写 |
+| 当前可用的入口、配置或文件格式变化 | 同步用户指南、工作流程和对应专题文档。未交付功能标明「设计中」 |
+| 计划与验证结果 | [路线图](../ROADMAP.md)记录后续方向，[开发日志](../DEVLOG.md)保存已完成变更和验证证据 |
 
-- [开发日志](../DEVLOG.md)：已完成变更与历史验证记录。
-- [后续方向](../ROADMAP.md)：待明确需求的候选工作。
+同一条规则只在对应主文档维护，其他位置用相对链接引用。实验和阶段计划放在所属模块目录，避免把尚未验证的结论写成已交付行为。
