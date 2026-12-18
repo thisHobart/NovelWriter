@@ -81,16 +81,16 @@ QPushButton#NovelStep:checked {{
     background: {CANVAS}; color: {ACCENT}; font-weight: 600;
     border: 1px solid {LINE}; border-left: 3px solid {ACCENT};
 }}
-QPlainTextEdit#NovelMaterial, QPlainTextEdit#NovelProse, QPlainTextEdit#NovelChatInput,
+QPlainTextEdit#NovelMaterial, QTextEdit#NovelMaterial, QPlainTextEdit#NovelProse, QPlainTextEdit#NovelChatInput,
 QPlainTextEdit#NovelIdea, QSpinBox#NovelChapter {{
     background: {CANVAS}; border: 1px solid {LINE}; border-radius: {RADIUS_CARD}px;
     padding: 10px; selection-background-color: {ACCENT_TINT}; selection-color: {INK_900};
 }}
 QPlainTextEdit#NovelIdea {{ font-size: 14px; }}
-QPlainTextEdit#NovelMaterial {{ padding: 16px; font-size: 15px; }}
+QPlainTextEdit#NovelMaterial, QTextEdit#NovelMaterial {{ padding: 16px; font-size: 15px; }}
 QPlainTextEdit#NovelProse {{ padding: 22px; font-size: {FS_LG}px; }}
 QSpinBox#NovelChapter {{ padding: 4px 10px; min-height: 24px; }}
-QPlainTextEdit#NovelMaterial:focus, QPlainTextEdit#NovelProse:focus,
+QPlainTextEdit#NovelMaterial:focus, QTextEdit#NovelMaterial:focus, QPlainTextEdit#NovelProse:focus,
 QPlainTextEdit#NovelChatInput:focus, QPlainTextEdit#NovelIdea:focus,
 QSpinBox#NovelChapter:focus {{ border-color: {ACCENT}; }}
 QWidget#RevisionPanel {{ background: {CANVAS}; border-left: 1px solid {LINE}; }}

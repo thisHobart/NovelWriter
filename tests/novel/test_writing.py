@@ -2,7 +2,12 @@
 import pytest
 
 from core.generation.novel import MATERIALS, STAGES, Conversation, Message, Novel
-from core.generation.writing import build_messages, discussion_messages, display_messages
+from core.generation.writing import (
+    build_messages,
+    discussion_messages,
+    display_messages,
+    generated_chapter_text,
+)
 
 
 @pytest.fixture
@@ -32,8 +37,10 @@ def test_only_upstream_material_is_sent_in_full(book, stage):
     if stage == "chapters":
         assert message.content.index("开篇标记") < message.content.index("第二章标记")
         assert "只写第 3 章" in message.content
+        assert "只输出纯文本" in message.content and "不要使用 Markdown" in message.content
     else:
         assert "开篇标记" not in message.content and "第二章标记" not in message.content
+        assert "使用 Markdown 组织材料" in message.content
     assert STAGES[stage] in message.content
 
 
@@ -93,3 +100,11 @@ def test_selected_chapter_uses_its_outline_and_scenes_without_later_scenes(book)
 def test_freeform_plan_is_preserved(book):
     book.texts["scenes"] = "序幕\n让人想起第 1 章的事。\n第一章里的人继续赶路。"
     assert book.texts["scenes"] in build_messages(book, "chapters", 2)[-1].content
+
+
+def test_new_chapter_plain_text_preserves_indentation_dialogue_and_scene_breaks():
+    prose = "第 1 章 渡口\n\n　　“票号 #17。”\n　　船离岸了。\n\n***\n\n  - 她没有回答。\n"
+    assert generated_chapter_text(prose) == prose
+    assert generated_chapter_text(
+        "```markdown\n## **第 1 章 渡口**\n\n　　“票号 #17。”\n　　船离岸了。\n\n***\n\n  - 她没有回答。\n\n```\n"
+    ) == prose

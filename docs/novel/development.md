@@ -45,7 +45,7 @@
 | 主窗接入、保存与离开、生成与讨论的任务回调 | [workspace.py](../../core/gui/pages/novel/workspace.py) |
 | 作品和阶段导航、服务商选择 | [step_rail.py](../../core/gui/pages/novel/step_rail.py) |
 | 参数与预设 | [parameters_page.py](../../core/gui/pages/novel/parameters_page.py)、[story_options.py](../../core/config/story_options.py) |
-| 材料、章号、正文和只读提示词 | [content_page.py](../../core/gui/pages/novel/content_page.py) |
+| 材料 Markdown 预览、原文编辑、章号、纯文本正文和只读提示词 | [content_page.py](../../core/gui/pages/novel/content_page.py) |
 | 选段、会话、问题及回复 | [revision_panel.py](../../core/gui/pages/novel/revision_panel.py) |
 | 作品对象、默认值、保存影响提示与用量 | [novel.py](../../core/generation/novel.py) |
 | 新作品文件、旧作品读取 | [novel_store.py](../../core/generation/novel_store.py)、[legacy.py](../../core/generation/legacy.py) |
@@ -72,7 +72,7 @@ $env:QT_QPA_FONTDIR = "$env:WINDIR\Fonts"
 | 文 05、06 | [作品文件测试](../../tests/novel/test_novel_store.py)验证旧作、并发、外部改动、原子替换失败。[主窗测试](../../tests/common/test_app_shell.py)覆盖切换、停止和关闭 |
 | 文 07、08 | [模型测试](../../tests/novel/test_text_model.py)使用 OpenAI SDK 和内存 HTTP 传输，核对消息、调用次数、用量、空回复、过滤、截断和错误。界面测试检查旧入口已移除 |
 
-测试使用临时目录与模拟服务。排查真实项目时先复制需要的创作材料，在副本中核对「查看提示词」。角色标记由界面添加。保存后检查 `requests` 下对应目标的实际 `messages`，不要把含有正文或讨论的文件提交到仓库。
+测试使用临时目录与模拟服务。格式回归覆盖中文加粗标签、分行、标题、列表、表格、选段、保存重开及新生成正文的纯文本处理。排查真实项目时先复制需要的创作材料，在副本中核对「查看提示词」。角色标记由界面添加。保存后检查 `requests` 下对应目标的实际 `messages`，不要把含有正文或讨论的文件提交到仓库。
 
 ## 3. 质量评估
 
@@ -104,13 +104,13 @@ $env:QT_QPA_FONTDIR = "$env:WINDIR\Fonts"
 
 2026-12-18，Windows、Python 3.11.9、PySide6 6.11.2、OpenAI SDK 2.3.0、pytest 9.1.1。
 
-- 全量 `tests` 通过 728 项，含小说、公共能力、短视频、图片及工作区依赖检查。移除旧功能及失效测试后，数量与旧版没有直接可比性。
+- 加入 Markdown 预览与纯文本正文回归后，全量 `tests` 通过 731 项，其中小说模块 65 项。全量覆盖公共能力、短视频、图片及工作区依赖检查。
 - 旧作副本核对 80 份文件、22 章正文、30 章规划。按章号核验分幕大纲与场景，保存副本并重开后原目录和副本中的旧文件 SHA-256 均未改变。该项为离线检查。
 - PyInstaller 6.22.3 构建单文件程序。在独立目录启动验证主窗响应与正常退出，核对 7 份图标、模板、工作流和分镜 Skill 资源，并确认未打入本地作品、服务配置或已移除的小说管线。打包时有 `tzdata` 和 `importlib_resources.trees` 两条隐藏导入警告，启动检查未受影响。未通过打包版调用真实模型或媒体服务。
 
 ### 真实服务小样《快了七分钟》
 
-使用虚构的两章故事，在源码版主窗手填参数。选用已有第三方 API 的 `gpt-6.2-sol`，各次均以实际响应的用量记录。每个创作阶段生成一次，人工核对并保存后重开，再继续下一步。只生成第一章正文，最后仅引用末段提问。
+这次小样在调整输出格式前完成。使用虚构的两章故事，在源码版主窗手填参数。选用已有第三方 API 的 `gpt-6.2-sol`，各次均以实际响应的用量记录。每个创作阶段生成一次，人工核对并保存后重开，再继续下一步。只生成第一章正文，最后仅引用末段提问。调整格式后用同一份已保存的样作在本地核对四个材料页的预览，新的正文格式使用模拟服务验证。
 
 | 请求 | 输入 Token | 输出 Token | 合计 |
 |---|---:|---:|---:|

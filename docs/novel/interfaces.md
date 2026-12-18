@@ -24,6 +24,7 @@
 |---|---|
 | `build_messages(book, stage, chapter=1)` | 输入已保存的 `Novel`，返回 `tuple[Message, ...]`。按系统消息、用户消息的顺序组织完整输入。缺项抛出含页面名称或章号的 `ValueError` |
 | `chapter_plan(text, chapter)` | 识别行首「第 1 章 标题」、相应 Markdown 标题及旧稿的「【第 1 章场景】」。保留公共说明和同章大纲、场景。存在明确分章却找不到目标时提示补齐。没有可识别章号时原样使用整份规划 |
+| `generated_chapter_text(text)` | 仅在新正文回复进入编辑区时，去除整篇外层的常见代码围栏、行首标题井号和成对的加粗星号。保留自然段与缩进。旧稿、作者编辑和讨论均不经过此处理 |
 | `discussion_messages(session)` | 以系统消息开头，带上当前 `Conversation.messages`，再拼入可选的 `quote` 和必填的 `draft`。其他会话和未引用材料不参与 |
 | `display_messages(messages)` | 加上角色标识供只读展示。角色标识与窗口中的模型、用量信息不进入正文提示词 |
 | `complete(config, messages, token)` | 工作线程执行一次对话请求，返回 `Reply(text, request)`。`notice` 提示空文、过滤或达到服务端长度上限。停止时抛出 `GenerationCancelled` |

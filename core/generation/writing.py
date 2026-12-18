@@ -20,7 +20,8 @@ INSTRUCTIONS = {
     ),
     "scenes": (
         "按故事结构安排全书的章节大纲及每章的场景规划，适配作品篇幅。"
-        "按“第 1 章 标题”的形式依次标出章号。每章先交代本章推进的事件，再按顺序"
+        "每章以单独一行“## 第 1 章 标题”开头，章号用阿拉伯数字依次递增。"
+        "每章先交代本章推进的事件，再按顺序"
         "写出各场的时间、地点、人物、行动、冲突、结果和本章收束处。相邻章节自然衔接。"
     ),
 }
@@ -46,6 +47,17 @@ def target_key(stage: str, chapter: int) -> str:
 
 def _block(label: str, text: str) -> str:
     return f"【{label}】\n{text}"
+
+
+def generated_chapter_text(text: str) -> str:
+    """新生成的正文偶尔仍带 Markdown。只处理明确的排版标记，保留分段和缩进。"""
+    wrapped = re.fullmatch(
+        r"\s*```(?:markdown|md|text|plaintext)?[ \t]*\r?\n(.*?)\r?\n```\s*", text, re.I | re.S
+    )
+    if wrapped:
+        text = wrapped[1]
+    text = re.sub(r"(?m)^#{1,6}[ \t]+(?=\S)", "", text)
+    return re.sub(r"(?<![\\*])\*\*(?!\s)([^*\r\n]+?)(?<!\s)\*\*(?!\*)", r"\1", text)
 
 
 # 新规划使用“第 1 章”，旧目录合并后会有独立的“【第 1 章场景】”。
@@ -110,9 +122,14 @@ def build_messages(book: Novel, stage: str, chapter: int = 1) -> tuple[Message, 
             "保持人名、时间、地点、人物所知和世界规则一致，接续前文，不重复已经发生的情节。"
             "用具体动作、对话和可感知的细节推动情节，遵守作品的叙述视角和基调。"
             "在本章的收束处停笔，不提前写后续章节，不输出大纲、批注或创作过程。"
+            "只输出纯文本，按自然段换行。章标题也用普通文字单独成行。"
+            "不要使用 Markdown 标记、加粗、列表或代码围栏。"
         )
     else:
-        instruction = INSTRUCTIONS[stage]
+        instruction = INSTRUCTIONS[stage] + (
+            "使用 Markdown 组织材料，按需使用标题、段落和列表。"
+            "加粗标签可写成“**目标**：具体内容”。直接输出文档，不要用代码围栏包裹全文。"
+        )
     parts.append(_block("本次任务 · " + STAGES[stage], instruction))
     return Message("system", WRITER), Message("user", "\n\n".join(parts))
 

@@ -23,7 +23,13 @@ from core.common.cancellation import CancelToken
 from core.generation import text_model
 from core.generation.novel import MATERIALS, STAGES, Message, Novel
 from core.generation.novel_store import FILENAME, ProjectFile
-from core.generation.writing import DISCUSSION, build_messages, discussion_messages, target_key
+from core.generation.writing import (
+    DISCUSSION,
+    build_messages,
+    discussion_messages,
+    generated_chapter_text,
+    target_key,
+)
 from core.gui.feature import FeatureHost
 from core.gui.model_config_dialog import ModelConfigDialog
 from core.gui.pages.novel.content_page import ContentPage, PromptDialog
@@ -129,7 +135,7 @@ class NovelWorkspace(QWidget):
             self.rail.set_work_title(book.parameters["novel_title"])
             self._restore_model(book.provider)
             for stage in MATERIALS:
-                self.pages[stage].editor.setPlainText(book.texts[stage])
+                self.pages[stage].set_content(book.texts[stage])
             with QSignalBlocker(self.chapter_page.chapter):
                 self.chapter_page.chapter.setValue(1)
             self._show_chapter(1)
@@ -361,7 +367,13 @@ class NovelWorkspace(QWidget):
         number = self.chapter_page.chapter.value()
         key = target_key(self.stage, number)
         label = f"第 {number} 章" if self.stage == "chapters" else STAGES[self.stage]
-        self._request(key, label, messages, page.editor.setPlainText)
+
+        def show_result(text: str) -> None:
+            if page is self.chapter_page:
+                text = generated_chapter_text(text)
+            page.set_content(text)
+
+        self._request(key, label, messages, show_result)
 
     def _quote(self) -> None:
         origin = STAGES[self.stage]

@@ -390,3 +390,85 @@ def test_changing_pages_while_waiting_keeps_the_original_target(workspace, tmp_p
     assert "第 2 章" in w.status._state._text.text() and w.dirty
     assert str(root.resolve()) in w.status._context.toolTip()
     assert w.chapter_page.chapter.isEnabled() and not w.pages["characters"].editor.isReadOnly()
+
+
+def test_material_preview_edit_quote_save_and_plain_chapter(workspace, tmp_path, monkeypatch):
+    from core.generation.novel import RequestRecord, Usage
+
+    w = workspace
+    root = tmp_path / "排版"
+    begin(w, root)
+    source = (
+        "## 第 1 章 渡口\n\n**本章推进：**末班船停航。\n钟快了七分钟。\n\n"
+        "- **目标：**回家\n- **阻力**：大雨\n\n| 人物 | 行动 |\n| --- | --- |\n| 甲 | 退票 |\n"
+    )
+    calls = []
+
+    def reply(config, messages, token):
+        calls.append(messages)
+        text = source if len(calls) <= 4 else "# 第一章 渡口\n\n　　**雨停了。**\n"
+        return text_model.Reply(text, RequestRecord(messages, config.provider, "m", "", Usage(), "stop"))
+
+    monkeypatch.setattr(text_model, "complete", reply)
+    for stage in MATERIALS:
+        w.rail.rows[stage].click()
+        page = w.pages[stage]
+        assert page.editor.isVisible() and not page.tabs.isTabEnabled(0)
+        w.generate_button.click()
+        wait(w)
+        assert page.preview.isVisible() and page.preview.isReadOnly()
+        assert page.editor.toPlainText() == source == w.book.texts[stage]
+        rendered = page.preview.toPlainText()
+        assert "本章推进：末班船停航。\n钟快了七分钟。" in rendered and "**" not in rendered
+        doc = page.preview.document()
+        assert doc.begin().blockFormat().headingLevel() == 2
+        assert doc.find("目标").charFormat().fontWeight() >= 600
+        assert doc.find("回家").currentList() is not None
+        assert doc.find("退票").currentTable() is not None
+        assert page.preview.textCursor().position() == 0
+        page.preview.setTextCursor(doc.find("目标：回家"))
+        w.revision_panel.quote_button.click()
+        assert w.revision_panel.session.quote == STAGES[stage] + "\n目标：回家"
+        page.tabs.setCurrentWidget(page.editor)
+        assert page.editor.isVisible() and not page.editor.isReadOnly()
+        page.editor.moveCursor(QTextCursor.End)
+        page.editor.insertPlainText("\n**修改：**风停了。\n")
+        changed = page.editor.toPlainText()
+        page.tabs.setCurrentWidget(page.preview)
+        assert "修改：风停了。" in page.preview.toPlainText()
+        assert w.save()
+        assert not w.dirty and w.saved.texts[stage] == changed
+        page.tabs.setCurrentWidget(page.editor)
+        page.tabs.setCurrentWidget(page.preview)
+        assert not w.dirty
+    assert w.open_project(root)
+    assert all(w.pages[key].editor.toPlainText() == changed for key in MATERIALS)
+    w.rail.rows["chapters"].click()
+    assert w.chapter_page.tabs is None
+    before, _ = preview(w.preview_button)
+    assert "**本章推进：**末班船停航。" in before and "只输出纯文本" in before
+    w.generate_button.click()
+    wait(w)
+    assert len(calls) == 5 and display_messages(calls[-1]) == before
+    assert w.chapter_page.editor.toPlainText() == "第一章 渡口\n\n　　雨停了。\n"
+    author_text = "# 作者保留的字面符号\n\n　　**字样**"
+    w.chapter_page.editor.setPlainText(author_text)
+    assert w.save() and w.open_project(root)
+    assert w.chapter_page.editor.toPlainText() == author_text == w.book.chapters[1]
+    assert w.new_project(tmp_path / "空白作品")
+    w.rail.rows["world"].click()
+    assert w.pages["world"].editor.isVisible() and not w.pages["world"].tabs.isTabEnabled(0)
+    assert w.pages["world"].preview.document().isEmpty()
+
+
+def test_preview_preserves_code_and_ignores_embedded_html(workspace):
+    page = workspace.pages["world"]
+    source = (
+        "```markdown\n## 标题\n\n**目标：**回家\n\n"
+        "示例 `**标签：**原文`\n\n<img src='file:///image.png'>\n```\n"
+    )
+    page.set_content(source)
+    assert page.preview.toPlainText().startswith("标题\n目标：回家")
+    assert "**标签：**原文" in page.preview.toPlainText()
+    assert "<img src=" in page.preview.toPlainText()
+    assert page.editor.toPlainText() == source
