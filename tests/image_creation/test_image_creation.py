@@ -486,6 +486,70 @@ def test_failed_save_retains_result_and_never_regenerates(studio, tmp_path, monk
     assert dest.read_bytes() == server.results[0] and len(server.submissions) == 1
 
 
+def test_delete_unsaved_record_keeps_current_base_and_clears_last_result(studio, monkeypatch):
+    page, server = studio
+    assert not page.delete_button.isEnabled()
+    page.description.setPlainText("底图")
+    page.start()
+    wait(page)
+    original = page.selected
+    page.use.click()
+    page.instruction.setPlainText("保留底图")
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.No)
+    page.delete_button.click()
+    assert page.selected is original and page.history.count() == 1
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
+    calls = list(server.calls)
+    page.delete_button.click()
+    assert server.calls == calls
+    assert page.base is original.result and page.instruction.toPlainText() == "保留底图"
+    assert not page.results and page.last is None and page.selected is None
+    assert page.can_close() and page.history.count() == 0 and page.total.text() == "0"
+    assert page.preview.image.isNull() and not page.version.text() and not page.info.text()
+    assert all(not b.isEnabled() for b in (
+        page.delete_button, page.use, page.save, page.zoom, page.compare, page.parameters
+    ))
+    page.start()
+    wait(page)
+    assert page.version.text() == "V02" and server.results[0] in server.uploads[0]
+
+
+def test_delete_saved_record_preserves_png_and_version_numbers(studio, tmp_path, monkeypatch, viewers):
+    page, server = studio
+    page.description.setPlainText("第一张")
+    page.start()
+    wait(page)
+    page.use.click()
+    page.instruction.setPlainText("改图")
+    page.start()
+    assert not page.delete_button.isEnabled()
+    wait(page)
+    second = page.selected
+    dest = tmp_path / "saved.png"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(dest), ""))
+    page.save.click()
+    page.start()
+    wait(page)
+    page.history.setCurrentRow(1)
+    assert page.selected is second and page.version.text() == "V02"
+    page.delete_button.click()
+    assert dest.read_bytes() == server.results[1]
+    assert page.total.text() == "2" and page.version.text() == "V01"
+    assert page.selected.result.data == server.results[0]
+    page.history.setCurrentRow(0)
+    page.compare.click()
+    page.compare.click()
+    assert page.version.text() == "V03" and page.selected.result.data == server.results[2]
+    page.zoom.click()
+    assert viewers[-1].windowTitle() == "生成结果 · V03"
+    viewers[-1].close()
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
+    page.history.setCurrentRow(1)
+    page.delete_button.click()
+    assert page.selected.result.data == server.results[2] and page.version.text() == "V03"
+    assert page.selected.inputs.pictures[0].data == server.results[0]
+
+
 def test_seed_stays_fixed_until_random_is_enabled(studio, monkeypatch):
     page, server = studio
     assert not page.random.isChecked() and page.seed.isEnabled() and page.shuffle.isEnabled()

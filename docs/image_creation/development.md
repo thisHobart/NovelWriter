@@ -68,6 +68,8 @@
 | `test_drop_inputs_and_limits` | 用 Qt 拖放事件验证本地多图、非本地链接、损坏图片、整批超限、满额、补选底图及第 10 张的引用 |
 | `test_multi_picture_submission_in_input_order` | 对照上传字节与底图、参考图顺序。切回「图片生成」后不再次上传这些图片 |
 | `test_generate_edit_continue_and_save_selected` | 连续编辑使用上一轮完整图片。浏览旧结果不改变底图，另存写出选中结果 |
+| `test_delete_unsaved_record_keeps_current_base_and_clears_last_result` | 取消删除保留结果，确认删除最后一张后清空预览、保留底图，继续改图使用新编号 |
+| `test_delete_saved_record_preserves_png_and_version_numbers` | 删除中间记录或末条记录后，预览、对比与查看器仍使用正确版本号。另存的 PNG 与其他结果的底图快照不变 |
 | `test_template_and_mapping` | 检查无图、10 张、超量和引用越界，以及节点绑定 |
 
 手动检查时从文件管理器拖入图片，确认在图片网格内松开即可添加。满 10 张后「＋」消失。点底图的「×」后应显示 9 / 10，首格恢复「＋」。补选后应恢复 10 / 10，参考图顺序不变。

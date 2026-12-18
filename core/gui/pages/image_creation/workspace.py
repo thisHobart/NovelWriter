@@ -8,7 +8,7 @@ from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, Qt, QUrl
+from PySide6.QtCore import QSettings, QSignalBlocker, QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -96,6 +96,7 @@ class ImageWorkspace(QWidget):
         self.base: Picture | None = None
         self.refs: list[Picture] = []
         self.results: list[Job] = []
+        self.result_number = 0
         self.last: Job | None = None
         self.pending: list[Job] = []
         self.renumbered = False
@@ -287,8 +288,10 @@ class ImageWorkspace(QWidget):
         self.history.currentRowChanged.connect(self.select_result)
         self.history.itemDoubleClicked.connect(lambda _: self.zoom_result())
         self.total = label("", "Secondary")
+        self.delete_button = action("删除记录", self.delete_result, "close", quiet=True)
+        self.delete_button.setToolTip("只删除选中的创作记录，保留另存文件和 ComfyUI 输出")
         self.parameters = action("查看参数", self.show_parameters, "doc", quiet=True)
-        layout.addLayout(row(label("创作记录", "CardTitle"), self.total, None, self.parameters,
+        layout.addLayout(row(label("创作记录", "CardTitle"), self.total, None, self.delete_button, self.parameters,
                              action("运行日志", self.show_log, quiet=True)))
         layout.addWidget(self.history)
         return layout
@@ -352,7 +355,7 @@ class ImageWorkspace(QWidget):
 
     def zoom_result(self) -> None:
         if self.selected and not self.preview.image.isNull():
-            version = f"V{len(self.results)-self.history.currentRow():02}"
+            version = self.history.currentItem().text()
             ImageViewer(self, self.preview.image, "生成结果", version).showFullScreen()
 
     def insert_reference(self, number: int) -> None:
@@ -418,18 +421,45 @@ class ImageWorkspace(QWidget):
         index = self.history.currentRow()
         return self.results[index] if index >= 0 else None
 
+    def delete_result(self) -> None:
+        job = self.selected
+        if job is None or self.busy:
+            return
+        index = self.history.currentRow()
+        version = self.history.currentItem().text()
+        if job.saved is None:
+            answer = QMessageBox.question(
+                self, "删除创作记录",
+                f"{version} 尚未另存，删除后无法从创作记录恢复。\n"
+                "仅移除此条记录，保留当前底图和 ComfyUI 输出。确定删除？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+        # Keep row selection and the parallel result list in sync during removal.
+        with QSignalBlocker(self.history):
+            self.results.pop(index)
+            self.history.takeItem(index)
+            self.history.setCurrentRow(min(index, len(self.results) - 1))
+        if self.last is job:
+            self.last = None
+        thumbnail.cache_clear()
+        self.select_result()
+        self.host.status.set_done(f"已删除记录 {version}", "另存文件和 ComfyUI 输出均保留")
+
     def select_result(self) -> None:
         job = self.selected
         self.compare.setChecked(False)
         self.preview.show_picture(job.result if job else None)
         self.compare.setEnabled(bool(job and job.inputs.pictures))
         self.use.setEnabled(bool(job) and not self.busy)
+        self.delete_button.setEnabled(bool(job) and not self.busy)
         self.save.setEnabled(bool(job))
         self.parameters.setEnabled(bool(job))
         self.location.setVisible(bool(job and job.saved))
         self.total.setText(str(len(self.results)))
         if job and job.result:
-            self.version.setText(f"V{len(self.results)-self.history.currentRow():02}")
+            self.version.setText(self.history.currentItem().text())
             self.info.setText(f"{job.result.width} × {job.result.height}   ·   {job.inputs.ratio}"
                               f"   ·   {job.inputs.mp} MP   ·   种子 {job.inputs.seed}")
         else:
@@ -441,8 +471,7 @@ class ImageWorkspace(QWidget):
         job = self.selected
         if job and job.inputs.pictures:
             self.preview.compare(job.inputs.pictures[0] if checked else None)
-            self.version.setText("左侧底图  /  右侧结果" if checked else
-                                 f"V{len(self.results)-self.history.currentRow():02}")
+            self.version.setText("左侧底图  /  右侧结果" if checked else self.history.currentItem().text())
 
     def continue_edit(self) -> None:
         job = self.selected
@@ -553,7 +582,8 @@ class ImageWorkspace(QWidget):
 
         def success(picture: Picture) -> None:
             self.results.insert(0, job)
-            title = f"V{len(self.results):02}"
+            self.result_number += 1
+            title = f"V{self.result_number:02}"
             self.history.insertItem(0, picture_item(picture, title))
             self.history.setCurrentRow(0)
             self.history.scrollToItem(self.history.item(0))
@@ -593,7 +623,8 @@ class ImageWorkspace(QWidget):
             self.recovery.setVisible(len(self.pending) > 1)
             self.query.setVisible(bool(self.pending))
             self.use.setEnabled(bool(self.selected))
+            self.delete_button.setEnabled(bool(self.selected))
 
         self.runner.run(execute, cancel_token=token, pass_progress=True,
-                        disable=[self.panel, self.use, self.recovery, self.query],
+                        disable=[self.panel, self.use, self.delete_button, self.recovery, self.query],
                         on_success=success, on_error=failed, on_cancelled=failed, on_done=done)
