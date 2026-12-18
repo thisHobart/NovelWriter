@@ -223,7 +223,12 @@ class NovelWorkspace(QWidget):
                 return False
             if answer == QMessageBox.Discard:
                 self.parameters_page.load()
-        return self.revision_panel.flush()
+        if not self.revision_panel.flush():
+            return False
+        # A hidden workspace must not start an index refresh while another
+        # workspace owns the window. enter() schedules a fresh pass on return.
+        self.revision_panel.close_index()
+        return True
 
     def can_close(self) -> bool:
         if self.revision_panel.saving_artifact:
