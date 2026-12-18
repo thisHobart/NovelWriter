@@ -15,10 +15,16 @@ from core.common.locks import project_lock
 from core.generation.novel import (
     MATERIALS,
     PARAMETERS,
+    STAGES,
     Conversation,
+    DiscussionRound,
+    DiscussionSource,
+    DiscussionTrace,
+    DiscussionTurn,
     Message,
     Novel,
     RequestRecord,
+    ToolExchange,
     Usage,
 )
 
@@ -39,6 +45,32 @@ def _number(value: object) -> int:
     return value
 
 
+def _positive(value: object) -> int:
+    number = _number(value)
+    if not number:
+        raise ValueError("章节与行号须为正整数")
+    return number
+
+
+def _boolean(value: object) -> bool:
+    if type(value) is not bool:
+        raise ValueError("开关字段格式不正确")
+    return value
+
+
+def _list(value: object) -> list:
+    if not isinstance(value, list):
+        raise ValueError("列表字段格式不正确")
+    return value
+
+
+def _stage(value: object) -> str:
+    stage = _text(value)
+    if stage not in STAGES:
+        raise ValueError("无法识别讨论阶段")
+    return stage
+
+
 def _messages(values: list, *, chat: bool = False) -> list[Message]:
     if not isinstance(values, list):
         raise ValueError("消息列表格式不正确")
@@ -48,16 +80,85 @@ def _messages(values: list, *, chat: bool = False) -> list[Message]:
     return result
 
 
-def _request(data: dict) -> RequestRecord:
-    usage = Usage(**data["usage"])
-    estimate = data.get("estimated_total")
+def _usage(data: dict, estimate: object) -> Usage:
+    usage = Usage(**data)
     for value in (usage.prompt, usage.completion, usage.total, estimate):
         if value is not None:
             _number(value)
+    return usage
+
+
+def _request(data: dict) -> RequestRecord:
+    estimate = data.get("estimated_total")
+    usage = _usage(data["usage"], estimate)
     return RequestRecord(
         tuple(_messages(data["messages"])), _text(data["provider"]), _text(data["model"]),
         _text(data["returned_model"]), usage, _text(data["finish_reason"]), estimate,
     )
+
+
+def _source(data: dict) -> DiscussionSource:
+    source = DiscussionSource(**data)
+    _stage(source.stage)
+    _boolean(source.unsaved)
+    if source.chapter is not None:
+        if source.stage not in ("chapters", "scenes"):
+            raise ValueError("该材料没有章号")
+        _positive(source.chapter)
+    elif source.stage == "chapters":
+        raise ValueError("正文来源缺少章号")
+    if source.first_line is not None:
+        if _positive(source.first_line) > _positive(source.last_line):
+            raise ValueError("来源行号范围无效")
+    elif source.last_line is not None:
+        raise ValueError("来源缺少起始行号")
+    return source
+
+
+def _conversation(data: dict) -> Conversation:
+    messages = _messages(data["messages"], chat=True)
+    turns = []
+    last_index = -1
+    for turn in _list(data.get("turns", [])):
+        index = _number(turn["message_index"])
+        if (index <= last_index or index + 1 >= len(messages)
+                or messages[index].role != "user" or messages[index + 1].role != "assistant"):
+            raise ValueError("讨论轮次与消息位置不符")
+        last_index = index
+        stage, chapter = _stage(turn["stage"]), turn["chapter"]
+        if stage == "chapters":
+            _positive(chapter)
+        elif chapter is not None:
+            raise ValueError("讨论对象的章号无效")
+        sources = tuple(_source(source) for source in _list(turn["sources"]))
+        turns.append(DiscussionTurn(index, stage, chapter, _text(turn["quote"]), sources))
+    return Conversation(_text(data["title"]), messages, _text(data["draft"]), _text(data["quote"]), turns)
+
+
+def _tool_call(data: dict) -> ToolExchange:
+    result = _text(data["result"])
+    if not result or not isinstance(json.loads(result), dict):
+        raise ValueError("完整讨论中的工具返回格式不正确")
+    return ToolExchange(_text(data["call_id"]), _text(data["name"]), _text(data["arguments"]),
+                        result, _boolean(data["executed"]))
+
+
+def _discussion(data: dict) -> DiscussionTrace:
+    rounds = []
+    for reply in _list(data["rounds"]):
+        estimate = reply["estimated_total"]
+        calls = tuple(_tool_call(call) for call in _list(reply["calls"]))
+        rounds.append(DiscussionRound(_text(reply["returned_model"]), _text(reply["finish_reason"]),
+                                      _usage(reply["usage"], estimate), estimate, _text(reply["text"]), calls))
+    attempted = _positive(data["attempted"])
+    if attempted != len(rounds) or not rounds[-1].text.strip() or rounds[-1].calls:
+        raise ValueError("最近一次完整讨论缺少最终回复")
+    tools, options = _text(data["tools"]), _text(data["options"])
+    _list(json.loads(tools))
+    if not isinstance(json.loads(options), dict):
+        raise ValueError("讨论请求参数格式不正确")
+    return DiscussionTrace(tuple(_messages(data["messages"])), _text(data["provider"]), _text(data["model"]),
+                           tools, options, tuple(rounds), attempted)
 
 
 def _load_book(raw: bytes) -> Novel:
@@ -65,6 +166,7 @@ def _load_book(raw: bytes) -> Novel:
         data = json.loads(raw.decode("utf-8-sig"))
         if data.pop("format") != FORMAT:
             raise ValueError("不支持的作品文件版本")
+        data.setdefault("last_discussion", None)
         if data.keys() != {f.name for f in fields(Novel)}:
             raise ValueError("作品字段与当前版本不符")
         if data["provider"] not in PROVIDER_LABELS:
@@ -82,13 +184,14 @@ def _load_book(raw: bytes) -> Novel:
         data["chapters"] = chapters
         if not isinstance(data["conversations"], list):
             raise ValueError("会话列表格式不正确")
-        data["conversations"] = [
-            Conversation(_text(s["title"]), _messages(s["messages"], chat=True),
-                         _text(s["draft"]), _text(s["quote"]))
-            for s in data["conversations"]
-        ] or [Conversation()]
+        data["conversations"] = [_conversation(s) for s in data["conversations"]] or [Conversation()]
         data["requests"] = {key: _request(record) for key, record in data["requests"].items()}
-        if _text(data["last_request"]) and data["last_request"] not in data["requests"]:
+        if data["last_discussion"] is not None:
+            data["last_discussion"] = _discussion(data["last_discussion"])
+        recent = _text(data["last_request"])
+        if recent == "discussion" and data["last_discussion"] is None:
+            raise ValueError("缺少最近一次讨论记录")
+        if recent not in ("", "discussion") and recent not in data["requests"]:
             raise ValueError("缺少本次请求记录")
         _number(data["total_tokens"])
         _number(data["missing_usage"])

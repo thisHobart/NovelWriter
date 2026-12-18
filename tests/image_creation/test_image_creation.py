@@ -192,11 +192,13 @@ def test_generate_edit_continue_and_save_selected(studio, tmp_path, monkeypatch)
     page, server = studio
     page.description.setPlainText("蓝伞")
     page.run_button.click()
-    page.host.navigation.setCurrentIndex(0)
-    assert page.host.current is page
-    assert page.host.navigation.currentIndex() == 2
-    assert not page.host.status._stop.isHidden()
-    assert not page.host.novel.busy and page.host.novel.project is None
+    window = page.window()
+    window.navigation.setCurrentIndex(0)
+    assert window.current is window.novel and window.navigation.currentIndex() == 0
+    assert not page.host.status._stop.isHidden() and window.status._stop.isHidden()
+    assert not window.novel.busy and window.novel.project is None
+    window.navigation.setCurrentIndex(2)
+    assert window.current is page and window.status is page.host.status
     wait(page)
     assert page.selected.result.data == server.results[0]
     for i, text in enumerate(["红伞", "夜景"]):
@@ -222,9 +224,9 @@ def test_generate_edit_continue_and_save_selected(studio, tmp_path, monkeypatch)
     assert len(server.submissions) == 3
     page.host.open_feature("novel")
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Cancel)
-    assert not page.host.close()
+    assert not page.window().close()
     page.host.open_feature("image")
-    assert page.history.count() == 3 and page.host.video is None
+    assert page.history.count() == 3 and page.window().video is None
 
 
 def input_button(page, number, name):
@@ -409,8 +411,8 @@ def drop_urls(page, urls):
 def test_drop_inputs_and_limits(studio, tmp_path):
     page, server = studio
     page.edit.click()
-    page.host.setAttribute(Qt.WA_DontShowOnScreen)
-    page.host.show()
+    page.window().setAttribute(Qt.WA_DontShowOnScreen)
+    page.window().show()
     QApplication.processEvents()
     files = local_files(tmp_path, server.results)
     urls = [QUrl.fromLocalFile(p) for p in files]
@@ -462,7 +464,7 @@ def test_configuration_probe_and_isolation(studio, monkeypatch):
     monkeypatch.setattr(workspace.ConfigDialog, "exec", check)
     page.config.click()
     assert page.settings.value("comfy_url") == "http://localhost:8189"
-    assert page.host.video is None
+    assert page.window().video is None
     assert page.description.toPlainText() == "保留输入"
     assert server.calls == ["/system_stats", "/object_info"]
 

@@ -1,4 +1,4 @@
-"""The app window holds two features, the novel and the short video.
+"""The app window keeps independent novel, short video and image workspaces.
 
 Switching between them, closing the window, and running or stopping a task in each one.
 Settings of the short video stay in a temp file; its project is a new one under tmp_path.
@@ -30,10 +30,12 @@ def app():
 @pytest.fixture
 def window(app, tmp_path, monkeypatch):
     from core.common import api_providers as api
+    from core.gui.pages.image_creation import workspace as image_module
 
     ini = str(tmp_path / "workbench.ini")
     QSettings(ini, QSettings.IniFormat).setValue("last_project", str(tmp_path / "video"))
-    monkeypatch.setattr(workbench_module, "QSettings", lambda *_: QSettings(ini, QSettings.IniFormat))
+    for module in (workbench_module, image_module):
+        monkeypatch.setattr(module, "QSettings", lambda *_: QSettings(ini, QSettings.IniFormat))
     # Offscreen, a question box would wait forever; tests that expect one replace this.
     monkeypatch.setattr(QMessageBox, "question", lambda *_: pytest.fail("unexpected question box"))
     monkeypatch.setattr(api, "get_config", lambda provider: api.APIConfig(
@@ -41,9 +43,8 @@ def window(app, tmp_path, monkeypatch):
     window = MainWindow()
     assert novel(window).new_project(tmp_path / "novel")
     yield window
-    for feature in (novel(window), video(window)):
-        if feature is not None:
-            feature.cancel_all()
+    for feature in window.features.values():
+        feature.cancel_all()
     wait_for(app, lambda: not busy(window))
     window.deleteLater()
     app.processEvents()
@@ -58,7 +59,7 @@ def video(window):
 
 
 def busy(window):
-    return any(feature.busy for feature in (novel(window), video(window)) if feature is not None)
+    return any(feature.busy for feature in window.features.values())
 
 
 def wait_for(app, predicate):
@@ -121,7 +122,7 @@ def test_novel_task_runs_and_stops_from_the_status_bar(app, window, monkeypatch)
     assert not novel(window).pages["world"].editor.toPlainText()
 
 
-def test_switching_features_remembers_pages_and_waits_for_running_tasks(app, window, monkeypatch):
+def test_switching_features_keeps_independent_running_tasks(app, window, monkeypatch):
     assert novel(window).stack.currentWidget() is novel(window).parameters_page
     novel(window).rail.rows["characters"].click()
     window.navigation.setCurrentIndex(1)
@@ -140,21 +141,150 @@ def test_switching_features_remembers_pages_and_waits_for_running_tasks(app, win
     workspace.submit(work)
     wait_for(app, work.entered.is_set)
     window.open_feature("novel")
-    assert window.stack.currentWidget() is workspace
+    assert window.stack.currentWidget() is novel(window) and workspace.busy
+    assert window.status._stop.isHidden()
+    novel_work = NovelWork(window, monkeypatch)
+    wait_for(app, novel_work.entered.is_set)
+    assert workspace.busy and novel(window).busy
+    window.navigation.setCurrentIndex(1)
+    assert window.stack.currentWidget() is workspace and window.navigation.currentIndex() == 1
+    assert window.status.selected_task() == "text" and not window.status._stop.isHidden()
+    novel_work.release.set()
+    wait_for(app, lambda: not novel(window).busy)
+    assert window.status.selected_task() == "text" and not window.status._stop.isHidden()
+    assert novel(window).book.texts["world"] == "渡口"
     work.release.set()
     wait_for(app, lambda: not workspace.busy)
     window.open_feature("novel")
-    assert window.stack.currentWidget() is novel(window)
+    assert "世界设定已生成" in window.status._state._text.text()
 
-    # A novel task keeps the window on the novel until it ends.
-    novel_work = NovelWork(window, monkeypatch)
-    wait_for(app, novel_work.entered.is_set)
-    window.navigation.setCurrentIndex(1)
-    assert window.stack.currentWidget() is novel(window)
-    assert window.navigation.currentIndex() == 0
-    assert not window.status._stop.isHidden()
-    novel_work.release.set()
-    wait_for(app, lambda: not novel(window).busy)
+
+def test_discussion_can_run_with_writing_and_stop_independently(app, window, monkeypatch):
+    writing = NovelWork(window, monkeypatch)
+    wait_for(app, writing.entered.is_set)
+    w = novel(window)
+    panel = w.revision_panel
+    entered = threading.Event()
+
+    async def chat(config, messages, token, tools):
+        entered.set()
+        assert token.event.wait(8)
+        token.raise_if_cancelled()
+
+    from core.generation import text_model
+
+    monkeypatch.setattr(text_model, "request_chat", chat)
+    assert not panel.input.isReadOnly() and panel.new_button.isEnabled()
+    panel.input.setPlainText("这条规则可信吗？")
+    panel.send.click()
+    wait_for(app, entered.is_set)
+    assert w.runner.busy and w.chat_runner.busy
+    assert w.save() and not w.dirty and not w.status._stop.isHidden()
+    w.status.tasks.setCurrentIndex(w.status.tasks.findData("chat"))
+    window.open_feature("video")
+    assert window.current is window.video and window.status._stop.isHidden()
+    window.open_feature("novel")
+    assert window.status.selected_task() == "chat"
+    window.status._stop.click()
+    wait_for(app, lambda: not w.chat_runner.busy)
+    assert w.runner.busy and w.status.selected_task() == "writing"
+    assert panel.session.draft == "这条规则可信吗？" and panel.send.isEnabled()
+    assert not w.status._stop.isHidden() and w.status._stop.isEnabled()
+    writing.release.set()
+    wait_for(app, lambda: not w.busy)
+    assert w.dirty and w.book.texts["world"] == "渡口"
+
+
+def test_background_novel_completion_requires_save_on_exit(app, window, monkeypatch):
+    work = NovelWork(window, monkeypatch)
+    wait_for(app, work.entered.is_set)
+    window.open_feature("video")
+    assert window.current is window.video
+    work.release.set()
+    wait_for(app, lambda: not window.novel.busy)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Cancel)
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert not event.isAccepted() and window.novel.dirty
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Save)
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert event.isAccepted() and not window.novel.dirty
+
+
+def test_discussion_first_then_generate_both_finish_on_image_page(app, window, monkeypatch):
+    from types import SimpleNamespace
+
+    from core.generation import text_model
+    from core.generation.novel import RequestRecord, Usage
+    from core.generation.text_model import Reply
+    from core.short_video.v2 import conversation
+
+    w = window.novel
+    w.parameters_page.idea_edit.setPlainText("渡口")
+    assert w.save()
+    entered = {key: threading.Event() for key in ("chat", "writing")}
+    release = {key: threading.Event() for key in entered}
+
+    def respond(config, messages, token):
+        entered["writing"].set()
+        assert release["writing"].wait(8)
+        token.raise_if_cancelled()
+        return Reply("生成的世界设定",
+                     RequestRecord(messages, config.provider, config.model, "", Usage(2, 3), "stop"))
+
+    async def chat(config, messages, token, tools):
+        assert "聊聊渡口" in messages[-1]["content"]
+        entered["chat"].set()
+        assert release["chat"].wait(8)
+        token.raise_if_cancelled()
+        return SimpleNamespace(model=config.model, usage=SimpleNamespace(total_tokens=5), choices=[
+            SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="讨论用的回答")),
+        ])
+
+    monkeypatch.setattr(text_model, "complete", respond)
+    monkeypatch.setattr(text_model, "request_chat", chat)
+    panel = w.revision_panel
+    panel.input.setPlainText("聊聊渡口")
+    panel.send.click()
+    wait_for(app, entered["chat"].is_set)
+    w.rail.rows["world"].click()
+    assert w.generate_button.isEnabled()
+    w.generate_button.click()
+    wait_for(app, entered["writing"].is_set)
+    window.open_feature("video")
+    monkeypatch.setattr(conversation, "capture_model_snapshot",
+                        lambda _: {"provider": "hosted-llm", "model": "offline"})
+    monkeypatch.setattr(conversation, "validate_model_snapshot", lambda _: None)
+    video_calls = []
+    window.video.transport = lambda messages: video_calls.append(messages) or "短视频的回答"
+    video_chat = window.video.chat
+    assert video_chat.send_button.isEnabled() and not video_chat.input.toPlainText()
+    video_chat.input.setPlainText("如何安排镜头？")
+    video_chat.send_button.click()
+    wait_for(app, lambda: not window.video.busy)
+    assert len(video_calls) == 1 and "聊聊渡口" not in str(video_calls)
+    saved = video_chat.service().store.get(video_chat.conversation_id)
+    assert [m["content"] for m in saved["messages"]] == ["如何安排镜头？", "短视频的回答"]
+    assert w.runner.busy and w.chat_runner.busy
+    window.open_feature("image")
+    assert window.current is window.image and w.busy
+    image_status = window.status
+    image_context = image_status.context()
+    release["writing"].set()
+    wait_for(app, lambda: not w.runner.busy)
+    assert w.status.selected_task() == "chat" and w.chat_runner.busy
+    release["chat"].set()
+    wait_for(app, lambda: not w.busy)
+    assert window.status is image_status and image_status.context() == image_context
+    assert w.book.texts["world"] == "生成的世界设定"
+    assert w.book.requests["world"].usage.actual == 5 and w.book.last_discussion.rounds[0].usage.actual == 5
+    assert [m.content for m in panel.session.messages] == ["聊聊渡口", "讨论用的回答"]
+    assert w.book.total_tokens == 10 and w.dirty
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Cancel)
+    assert not window.close()
+    window.open_feature("novel")
+    assert window.current is w and w.save()
 
 
 def test_closing_asks_while_a_task_runs_and_stops_it(app, window, monkeypatch):

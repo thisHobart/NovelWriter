@@ -217,7 +217,11 @@ class Workbench(QWidget):
         return self.tasks.any_busy
 
     def enter(self) -> None:
-        self.host.status.set_idle(f"输出目录 {self.output_dir}")
+        if self.busy:
+            self.image_search_sync.start()
+            return
+        if self.host.status.selected_task() is None:
+            self.host.status.set_idle(f"输出目录 {self.output_dir}")
         self.navigate(self.last_page())
         self.refresh_all()
         self.image_search_sync.start()

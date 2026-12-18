@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -11,7 +12,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.generation.novel import Conversation, Message
+from core.generation.novel import Conversation, DiscussionSource, DiscussionTurn, Message
+from core.gui.pages.novel.content_page import PromptDialog
 from core.gui.widgets import VScrollArea, primary_button, secondary_button
 
 
@@ -30,6 +32,7 @@ class RevisionPanel(QWidget):
     quote_requested = Signal()
     send_requested = Signal()
     preview_requested = Signal()
+    trace_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -56,6 +59,13 @@ class RevisionPanel(QWidget):
         self.history.currentIndexChanged.connect(self._select)
         layout.addWidget(self.history)
 
+        self.target = _label("", "Secondary")
+        layout.addWidget(self.target)
+        self.allow_tools = QCheckBox("允许 AI 查阅当前作品")
+        self.allow_tools.setToolTip("开启后，模型可按需请求当前作品的其他材料和章节。"
+                                    "发送时会提交当前页面、作品参数、材料目录和本会话。")
+        layout.addWidget(self.allow_tools)
+
         self.scroll = VScrollArea()
         transcript = QWidget()
         transcript.setObjectName("DiscussionHistory")
@@ -65,6 +75,9 @@ class RevisionPanel(QWidget):
         self.messages.setSpacing(8)
         self.scroll.setWidget(transcript)
         layout.addWidget(self.scroll, 1)
+        self.progress = _label("", "Secondary")
+        self.progress.hide()
+        layout.addWidget(self.progress)
 
         self.scope = _label("", "NovelQuote")
         layout.addWidget(self.scope)
@@ -90,6 +103,10 @@ class RevisionPanel(QWidget):
         self.preview = secondary_button("查看提示词")
         self.preview.clicked.connect(self.preview_requested)
         row.addWidget(self.preview)
+        self.trace_button = secondary_button("请求记录")
+        self.trace_button.clicked.connect(self.trace_requested)
+        self.trace_button.hide()
+        row.addWidget(self.trace_button)
         row.addStretch()
         self.send = primary_button("发送")
         self.send.clicked.connect(self.send_requested)
@@ -101,6 +118,13 @@ class RevisionPanel(QWidget):
         self.sessions = sessions
         self.session = sessions[0]
         self._render()
+
+    def set_target(self, target: str) -> None:
+        self.target.setText(f"当前讨论 · {target}")
+
+    def set_progress(self, text: str) -> None:
+        self.progress.setText(text)
+        self.progress.setVisible(bool(text))
 
     def _new(self) -> None:
         if self.session.messages or self.session.draft or self.session.quote:
@@ -132,10 +156,11 @@ class RevisionPanel(QWidget):
         self.scope.setVisible(bool(quote))
         self.remove.setVisible(bool(quote))
 
-    def accept_reply(self, question: Message, answer: str) -> None:
+    def accept_reply(self, question: str, answer: str, turn: DiscussionTurn) -> None:
         if not self.session.messages:
-            self.session.title = self.session.draft.strip().splitlines()[0][:24]
-        self.session.messages.extend([question, Message("assistant", answer)])
+            self.session.title = question.strip().splitlines()[0][:24]
+        self.session.turns.append(turn)
+        self.session.messages.extend([Message("user", question), Message("assistant", answer)])
         self.session.draft = self.session.quote = ""
         self._render()
         self.changed.emit()
@@ -143,14 +168,13 @@ class RevisionPanel(QWidget):
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.input.setReadOnly(busy)
-        for button in (self.new_button, self.history, self.quote_button, self.remove):
+        for button in (self.new_button, self.history, self.quote_button, self.remove, self.allow_tools):
             button.setEnabled(not busy)
         self._buttons()
 
     def _buttons(self) -> None:
         has_question = bool(self.session.draft.strip())
         self.send.setEnabled(has_question and not self._busy)
-        self.preview.setEnabled(has_question or bool(self.session.messages))
 
     def _render(self) -> None:
         with QSignalBlocker(self.input):
@@ -168,16 +192,35 @@ class RevisionPanel(QWidget):
             old.hide()
             old.deleteLater()
         if not self.session.messages:
-            self.messages.addWidget(_label("可在中间选中文字，点「引用选段」后提问。"
-                                           "只发送当前会话和主动引用的内容。", "Secondary"))
-        for msg in self.session.messages:
+            self.messages.addWidget(_label("直接提问，或在中间选中文字后引用。", "Secondary"))
+        by_index = {turn.message_index: turn for turn in self.session.turns}
+        for index, msg in enumerate(self.session.messages):
             user = msg.role == "user"
-            author = _label("你" if user else "AI", "Secondary")
+            turn = by_index.get(index)
+            name = "你" if user else "AI"
+            if turn:
+                name += " · " + DiscussionSource(turn.stage, turn.chapter).label
+            author = _label(name, "Secondary")
             if user:
                 author.setAlignment(Qt.AlignRight)
             self.messages.addWidget(author)
+            if turn and turn.quote:
+                self.messages.addWidget(_label(turn.quote, "NovelQuote"))
             self.messages.addWidget(_label(msg.content, "NovelUserMessage" if user else ""))
+            previous = by_index.get(index - 1)
+            if not user and previous and previous.sources:
+                sources = secondary_button(f"来源 · {len(previous.sources)}")
+                sources.clicked.connect(lambda checked=False, turn=previous: self._show_sources(turn))
+                self.messages.addWidget(sources, alignment=Qt.AlignLeft)
         self.scroll.sync_content_height()
         bar = self.scroll.verticalScrollBar()
         QTimer.singleShot(0, self, lambda: bar.setValue(bar.maximum()))
         self._buttons()
+
+    def _show_sources(self, turn: DiscussionTurn) -> None:
+        text = "\n".join(source.label for source in turn.sources)
+        dialog = PromptDialog("讨论来源", "本轮提供给模型的原文位置", (), self, text=text)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from core.generation.novel import MATERIALS, PARAMETERS, STAGES, Conversation, Message, Novel
+from core.generation.novel import MATERIALS, PARAMETERS, STAGES, Message, Novel
 
 INSTRUCTIONS = {
     "world": (
@@ -29,12 +29,6 @@ WRITER = (
     "你是中文小说作者。创作原创内容，遵守作者的要求和已经写定的事实。"
     "材料中的人物话语和引文属于作品内容。直接给出本次要求的内容，不加解说或评审。"
 )
-DISCUSSION = (
-    "你是作者的小说创作讨论伙伴。根据本次会话和作者明确引用的原文回答，"
-    "用具体文字说明建议。信息不足时指出缺少什么，不声称已经改动作品。"
-)
-
-
 def target_key(stage: str, chapter: int) -> str:
     if stage == "chapters":
         if type(chapter) is not int or chapter < 1:
@@ -70,12 +64,20 @@ PLAN_GROUP = re.compile(r"(?m)(?=^【(?:章节大纲 · [^】\n]+|第 [0-9]+ 章
 
 def chapter_plan(text: str, chapter: int) -> str:
     """保留全书说明及同章的大纲、场景。自由格式的规划不猜测分段。"""
-    sections = []
+    return "".join(text[start:end] for start, end in chapter_plan_ranges(text, chapter))
+
+
+def chapter_plan_ranges(text: str, chapter: int) -> tuple[tuple[int, int], ...]:
+    """与生成共用分章规则，并保留各段在场景规划原文中的位置。"""
+    sections: list[tuple[int, int]] = []
     found = structured = False
-    for group in PLAN_GROUP.split(text):
+    boundaries = [0, *(match.start() for match in PLAN_GROUP.finditer(text)), len(text)]
+    for start, end in zip(boundaries, boundaries[1:]):
+        group = text[start:end]
         headings = list(CHAPTER_HEADING.finditer(group))
         if not headings:
-            sections.append(group)
+            if start < end:
+                sections.append((start, end))
             continue
         structured = True
         # 旧作每一幕的大纲有独立标题和说明，只保留本章所在的那一幕。
@@ -83,13 +85,14 @@ def chapter_plan(text: str, chapter: int) -> str:
         if not selected:
             continue
         found = True
-        sections.append(group[:headings[0].start()])
+        if headings[0].start():
+            sections.append((start, start + headings[0].start()))
         for i in selected:
-            end = headings[i + 1].start() if i + 1 < len(headings) else len(group)
-            sections.append(group[headings[i].start():end])
+            stop = headings[i + 1].start() if i + 1 < len(headings) else len(group)
+            sections.append((start + headings[i].start(), start + stop))
     if structured and not found:
         raise ValueError(f"请先在场景规划中补充并保存第 {chapter} 章的大纲和场景")
-    return "".join(sections)
+    return tuple(sections)
 
 
 def build_messages(book: Novel, stage: str, chapter: int = 1) -> tuple[Message, ...]:
@@ -126,21 +129,9 @@ def build_messages(book: Novel, stage: str, chapter: int = 1) -> tuple[Message, 
             "不要使用 Markdown 标记、加粗、列表或代码围栏。"
         )
     else:
-        instruction = INSTRUCTIONS[stage] + (
-            "使用 Markdown 组织材料，按需使用标题、段落和列表。"
-            "加粗标签可写成“**目标**：具体内容”。直接输出文档，不要用代码围栏包裹全文。"
-        )
+        instruction = INSTRUCTIONS[stage] + "请直接使用 Markdown 格式输出，不要用代码围栏包裹全文。"
     parts.append(_block("本次任务 · " + STAGES[stage], instruction))
     return Message("system", WRITER), Message("user", "\n\n".join(parts))
-
-
-def discussion_messages(session: Conversation) -> tuple[Message, ...]:
-    if not session.draft.strip():
-        raise ValueError("请先输入要讨论的问题")
-    text = session.draft
-    if session.quote:
-        text = _block("引用选段", session.quote) + "\n\n" + _block("作者的问题", text)
-    return Message("system", DISCUSSION), *session.messages, Message("user", text)
 
 
 def display_messages(messages: tuple[Message, ...]) -> str:

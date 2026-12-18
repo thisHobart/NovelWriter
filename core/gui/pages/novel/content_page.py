@@ -1,9 +1,9 @@
-"""单阶段可编辑材料和只读请求预览。"""
+"""直接显示 Markdown 材料，按章编辑纯文本正文。"""
 from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QImage, QTextBlockFormat, QTextCursor, QTextDocument, QTextOption
 from PySide6.QtWidgets import (
     QDialog,
@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QSpinBox,
-    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -63,7 +62,7 @@ class MaterialPreview(QTextEdit):
         self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.setTabChangesFocus(True)
 
-    def loadResource(self, resource_type, url):
+    def loadResource(self, resource_type: int, url: QUrl) -> QImage:
         return QImage()
 
     def render_source(self, source: str) -> None:
@@ -108,59 +107,26 @@ class ContentPage(QWidget):
             hint.setObjectName("Secondary")
             line.addWidget(hint, 1)
             layout.addLayout(line)
-        self.editor = QPlainTextEdit()
-        self.editor.setObjectName("NovelProse" if self.chapter is not None else "NovelMaterial")
-        self.editor.setAccessibleName(title)
-        self.editor.setTabChangesFocus(True)
-        self.editor.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-        self.editor.setPlaceholderText({
-            "world": "写下时代、地点和影响故事的规则，或根据作品参数生成世界设定。",
-            "characters": "写下人物的身份、目标和关系，或根据作品参数和世界设定生成人物资料。",
-            "structure": "写下故事主线、转折和结局，或根据已有设定和人物生成整体结构。",
-            "scenes": "可先写全书说明，再用「第 1 章 标题」分章写大纲和场景。\n也可以依据已有材料生成全书的场景规划。",
-            "chapters": "在这里写本章正文，或根据场景规划和已保存的前文生成这一章。",
-        }[stage])
-        self.tabs = None
-        if self.chapter is not None:
-            layout.addWidget(self.editor, 1)
+            self.editor = QPlainTextEdit()
+            self.editor.setObjectName("NovelProse")
+            self.editor.setAccessibleName(title)
+            self.editor.setTabChangesFocus(True)
+            self.editor.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+            self.editor.setPlaceholderText("在这里写本章正文，或根据场景规划和已保存的前文生成这一章。")
         else:
-            self.tabs = QTabWidget()
-            self.preview = MaterialPreview(title)
-            self.tabs.addTab(self.preview, "Markdown 预览")
-            self.tabs.addTab(self.editor, "编辑原文")
-            self.tabs.setCurrentWidget(self.editor)
-            self.tabs.setTabEnabled(0, False)
-            self.tabs.currentChanged.connect(self._update_preview)
-            self.editor.textChanged.connect(self._source_changed)
-            layout.addWidget(self.tabs, 1)
-
-    def set_content(self, text: str) -> None:
-        """打开或生成材料时显示预览。空白页和正文直接编辑。"""
-        self.editor.setPlainText(text)
-        if self.tabs is not None and text.strip():
-            self.tabs.setCurrentWidget(self.preview)
-
-    def _source_changed(self) -> None:
-        empty = self.editor.document().isEmpty()
-        self.tabs.setTabEnabled(0, not empty)
-        if empty:
-            self.preview.clear()
-        else:
-            self._update_preview()
-
-    def _update_preview(self) -> None:
-        if self.tabs.currentWidget() is self.preview:
-            self.preview.render_source(self.editor.toPlainText())
+            self.editor = MaterialPreview(title)
+            self.editor.setPlaceholderText(f"点击「生成」创建{title}。")
+        layout.addWidget(self.editor, 1)
 
     def selection(self) -> str:
-        if self.tabs is not None and self.tabs.currentWidget() is self.preview:
-            # 片段转换会展开表格单元格，Qt 还会在列表项前添加一个额外换行。
-            return self.preview.textCursor().selection().toPlainText().strip("\n")
+        if self.chapter is None:
+            return self.editor.textCursor().selection().toPlainText().strip("\n")
         return self.editor.textCursor().selectedText().replace("\u2029", "\n")
 
 
 class PromptDialog(QDialog):
-    def __init__(self, title: str, detail: str, messages: tuple[Message, ...], parent: QWidget):
+    def __init__(self, title: str, detail: str, messages: tuple[Message, ...], parent: QWidget,
+                 *, text: str | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(780, 620)
@@ -175,7 +141,7 @@ class PromptDialog(QDialog):
         self.viewer.setObjectName("NovelMaterial")
         self.viewer.setAccessibleName("完整提示词")
         self.viewer.setReadOnly(True)
-        self.viewer.setPlainText(display_messages(messages))
+        self.viewer.setPlainText(display_messages(messages) if text is None else text)
         layout.addWidget(self.viewer, 1)
         buttons = QDialogButtonBox()
         buttons.addButton("关闭", QDialogButtonBox.RejectRole)

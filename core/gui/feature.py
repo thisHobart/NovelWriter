@@ -1,6 +1,6 @@
 """How the app window and its workspaces talk to each other.
 
-The window shows one feature at a time above the shared status bar. It knows a feature only
+The window shows one feature at a time above its own status bar. It knows a feature only
 through ``Feature``, and a feature knows the window only through ``FeatureHost``, so either
 feature can change on its own as long as it keeps these few promises.
 """
@@ -33,10 +33,11 @@ class Feature(Protocol):
     """
 
     side_panel: QWidget | None
+    host: FeatureHost
 
     @property
     def busy(self) -> bool:
-        """Any of the feature's tasks still runs; the window then refuses to switch away."""
+        """Whether this feature still has work to stop when closing the window."""
 
     def enter(self) -> None:
         """Shown again: go back to its last page and refresh."""

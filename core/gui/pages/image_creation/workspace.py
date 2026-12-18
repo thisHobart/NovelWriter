@@ -119,12 +119,14 @@ class ImageWorkspace(QWidget):
         return self.runner.busy
 
     def enter(self) -> None:
+        if self.busy or self.last is not None:
+            return
         self.host.status.set_idle(self.url, f"本次创作 {len(self.results)} 张")
         if self.pending:
             self.host.status.set_blocked("图片任务待确认", "可查询原任务，无需重新生成")
 
     def can_leave(self) -> bool:
-        return not self.busy  # Switching retains results and all current inputs.
+        return True  # Switching retains the running job, results and all current inputs.
 
     def can_close(self) -> bool:
         unsaved = [job for job in self.results if not job.saved]

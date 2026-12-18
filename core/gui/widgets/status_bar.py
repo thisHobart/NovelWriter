@@ -151,6 +151,17 @@ class AppStatusBar(QWidget):
         """The channel whose task is picked in the task list."""
         return self.tasks.currentData()
 
+    def remove_task(self, channel: str, key: object) -> None:
+        """移除已结束的任务，保留其余通道的计时、选择和停止操作。"""
+        entry = self._tasks.get(channel)
+        if entry is None or entry.key is not key:
+            return
+        del self._tasks[channel]
+        if self._tasks:
+            self._refresh_tasks()
+        else:
+            self.clear_tasks()
+
     def clear_tasks(self) -> None:
         self._tasks.clear()
         self._task_notice = None
@@ -308,6 +319,9 @@ class AppStatusBar(QWidget):
 
     def set_context(self, text: str) -> None:
         self._context.setText(text)
+
+    def context(self) -> str:
+        return self._context.text()
 
     # -- 内部 --------------------------------------------------------------
     def _on_stop(self) -> None:

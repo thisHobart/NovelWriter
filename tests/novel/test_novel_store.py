@@ -33,6 +33,24 @@ def test_round_trip_all_materials_and_discussion(tmp_path):
     assert ProjectFile.open(tmp_path)[1].texts["world"] == "新世界"
 
 
+def test_previous_novelwriter_1_can_open_and_keep_its_discussion(tmp_path):
+    book = Novel()
+    book.conversations[0] = Conversation("旧讨论", [Message("user", "旧问题"), Message("assistant", "旧回复")])
+    book.record("chat", RequestRecord(tuple(book.conversations[0].messages), book.provider,
+                                      "m", "m", Usage(7, 1), "stop"))
+    ProjectFile.new(tmp_path).save(book)
+    path = tmp_path / FILENAME
+    original = json.loads(path.read_bytes())
+    original.pop("last_discussion")
+    original["conversations"][0].pop("turns")
+    raw = json.dumps(original).encode()
+    path.write_bytes(raw)
+    project, reopened = ProjectFile.open(tmp_path)
+    assert reopened == book and path.read_bytes() == raw
+    project.save(reopened)
+    assert ProjectFile.open(tmp_path)[1] == book
+
+
 def test_new_never_takes_over_a_nonempty_folder(tmp_path):
     project = ProjectFile.new(tmp_path)
     other = tmp_path / "another.md"

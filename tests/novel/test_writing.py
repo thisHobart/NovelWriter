@@ -1,10 +1,9 @@
 """六阶段间只传递作者明确保留的原文。"""
 import pytest
 
-from core.generation.novel import MATERIALS, STAGES, Conversation, Message, Novel
+from core.generation.novel import MATERIALS, STAGES, Novel
 from core.generation.writing import (
     build_messages,
-    discussion_messages,
     display_messages,
     generated_chapter_text,
 )
@@ -40,7 +39,7 @@ def test_only_upstream_material_is_sent_in_full(book, stage):
         assert "只输出纯文本" in message.content and "不要使用 Markdown" in message.content
     else:
         assert "开篇标记" not in message.content and "第二章标记" not in message.content
-        assert "使用 Markdown 组织材料" in message.content
+        assert "使用 Markdown 格式输出" in message.content
     assert STAGES[stage] in message.content
 
 
@@ -70,18 +69,6 @@ def test_author_edits_are_used_without_an_input_budget_or_rewriting_earlier_requ
     assert "结束标记" in before[1].content
     assert "新规则" in build_messages(book, "structure")[1].content
     assert book.texts["structure"] == "素材-structure"
-
-
-def test_discussion_uses_whole_current_conversation_and_explicit_quote():
-    turns = [Message("user", f"问题 {i}") for i in range(30)]
-    session = Conversation(messages=turns, quote="场景规划\n原文🍃", draft="需要调整吗？")
-    messages = discussion_messages(session)
-    assert messages[0].role == "system" and messages[1:-1] == tuple(turns)
-    assert session.quote in messages[-1].content and session.draft in messages[-1].content
-    assert all(m.content in display_messages(messages) for m in messages)
-    session.draft = " "
-    with pytest.raises(ValueError, match="问题"):
-        discussion_messages(session)
 
 
 def test_selected_chapter_uses_its_outline_and_scenes_without_later_scenes(book):

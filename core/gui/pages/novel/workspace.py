@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
+from typing import TypeVar
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QKeySequence
@@ -20,13 +21,19 @@ from PySide6.QtWidgets import (
 
 from core.common import api_providers as api
 from core.common.cancellation import CancelToken
-from core.generation import text_model
-from core.generation.novel import MATERIALS, STAGES, Message, Novel
+from core.generation import discussion, text_model
+from core.generation.discussion_context import DiscussionContext, DiscussionSnapshot, build_context
+from core.generation.novel import (
+    MATERIALS,
+    STAGES,
+    DiscussionSource,
+    DiscussionTurn,
+    Message,
+    Novel,
+)
 from core.generation.novel_store import FILENAME, ProjectFile
 from core.generation.writing import (
-    DISCUSSION,
     build_messages,
-    discussion_messages,
     generated_chapter_text,
     target_key,
 )
@@ -38,6 +45,9 @@ from core.gui.pages.novel.revision_panel import RevisionPanel
 from core.gui.pages.novel.step_rail import StepRail
 from core.gui.task_runner import TaskRunner
 from core.gui.widgets import PageHeader, primary_button, secondary_button
+from core.gui.widgets.status_bar import TaskText
+
+ReplyType = TypeVar("ReplyType")
 
 SUBTITLES = {
     "parameters": "填写创作想法，按需调整默认参数",
@@ -55,6 +65,7 @@ class NovelWorkspace(QWidget):
         self.host = host
         self.status = host.status
         self.runner = TaskRunner()
+        self.chat_runner = TaskRunner()
         self.rail = StepRail()
         self.side_panel = self.rail
         self.project: ProjectFile | None = None
@@ -114,15 +125,17 @@ class NovelWorkspace(QWidget):
         self.generate_button.clicked.connect(self._generate)
         self.save_button.clicked.connect(self.save)
         self.parameters_page.changed.connect(self._parameters_changed)
-        for key, page in self.pages.items():
-            page.editor.textChanged.connect(lambda stage=key: self._text_changed(stage))
+        self.chapter_page.editor.textChanged.connect(self._chapter_changed)
         self.chapter_page.chapter.valueChanged.connect(self._show_chapter)
         self.revision_panel.changed.connect(self._changed)
         self.revision_panel.quote_requested.connect(self._quote)
         self.revision_panel.send_requested.connect(self._discuss)
         self.revision_panel.preview_requested.connect(self._preview_discussion)
-        self.runner.task_started.connect(lambda _: self._set_busy(True))
-        self.runner.task_finished.connect(lambda: self._set_busy(False))
+        self.revision_panel.trace_requested.connect(self._review_discussion)
+        self.chat_runner.progress.connect(self._discussion_progress)
+        for runner in (self.runner, self.chat_runner):
+            runner.task_started.connect(self._sync_controls)
+            runner.task_finished.connect(self._sync_controls)
 
     # 作品数据与编辑缓冲。更换章节或页面不读写文件。
     def _load(self, project: ProjectFile | None, book: Novel) -> None:
@@ -135,11 +148,15 @@ class NovelWorkspace(QWidget):
             self.rail.set_work_title(book.parameters["novel_title"])
             self._restore_model(book.provider)
             for stage in MATERIALS:
-                self.pages[stage].set_content(book.texts[stage])
+                self.pages[stage].editor.render_source(book.texts[stage])
             with QSignalBlocker(self.chapter_page.chapter):
                 self.chapter_page.chapter.setValue(1)
             self._show_chapter(1)
             self.revision_panel.set_sessions(book.conversations)
+            self.revision_panel.allow_tools.setChecked(False)
+            self.revision_panel.set_progress("")
+            self._last_discussion_attempt: discussion.DiscussionResult | None = None
+            self._discussion_controls()
         finally:
             self._loading = False
         self._navigate("parameters")
@@ -155,24 +172,31 @@ class NovelWorkspace(QWidget):
             self.rail.set_work_title(self.book.parameters["novel_title"])
             self._changed()
 
-    def _text_changed(self, stage: str) -> None:
-        if self._loading:
-            return
-        text = self.pages[stage].editor.toPlainText()
-        if stage == "chapters":
-            number = self.chapter_page.chapter.value()
-            if text:
-                self.book.chapters[number] = text
-            else:
-                self.book.chapters.pop(number, None)
+    def _chapter_changed(self) -> None:
+        number = self.chapter_page.chapter.value()
+        text = self.chapter_page.editor.toPlainText()
+        if text:
+            self.book.chapters[number] = text
         else:
-            self.book.texts[stage] = text
+            self.book.chapters.pop(number, None)
         self._changed()
 
+    def _set_material(self, stage: str, text: str) -> None:
+        self.book.texts[stage] = text
+        self.pages[stage].editor.render_source(text)
+        self._changed()
+
+    def _has_content(self) -> bool:
+        if self.stage in MATERIALS:
+            return bool(self.book.texts[self.stage])
+        return not self.chapter_page.editor.document().isEmpty()
+
     def _changed(self) -> None:
-        if not self._loading and not self.busy:
+        if self._loading:
+            return
+        self._buttons()
+        if not self.busy:
             self.problem.hide()
-            self._buttons()
             self._idle()
 
     def _show_chapter(self, number: int) -> None:
@@ -194,14 +218,14 @@ class NovelWorkspace(QWidget):
         self._buttons()
 
     def _buttons(self) -> None:
+        self.revision_panel.set_target(self._discussion_target().label)
         writing = self.stage != "parameters"
         self.generate_button.setVisible(writing)
         self.preview_button.setVisible(writing)
-        self.save_button.setEnabled(not self.busy)
         if writing:
-            has_text = not self.pages[self.stage].editor.document().isEmpty()
-            self.generate_button.setEnabled(not self.busy and not has_text)
-            self.generate_button.setToolTip("已有内容，请直接编辑和保存" if has_text else "仅生成当前内容")
+            has_text = self._has_content()
+            self.generate_button.setEnabled(not self.runner.busy and not has_text)
+            self.generate_button.setToolTip("已有内容，可查看和保存" if has_text else "仅生成当前内容")
 
     def _new(self) -> None:
         directory = QFileDialog.getExistingDirectory(self, "新建作品 · 选择或创建一个空目录")
@@ -238,8 +262,6 @@ class NovelWorkspace(QWidget):
         return True
 
     def save(self) -> bool:
-        if self.busy:
-            return False
         try:
             project = self.project
             if project is None:
@@ -258,8 +280,11 @@ class NovelWorkspace(QWidget):
         location = self._location()
         if affected:
             location = "可能受影响：" + "、".join(affected) + "（保留原文）  ·  " + location
-        self.status.set_done("作品已保存", location)
-        self.status.set_right(self.book.usage_label())
+        if self.busy:
+            self.status.set_context("作品已保存 · " + location)
+        else:
+            self.status.set_done("作品已保存", location)
+            self.status.set_right(self.book.usage_label())
         return True
 
     def _confirm_leave(self) -> bool:
@@ -345,7 +370,7 @@ class NovelWorkspace(QWidget):
             return
         key = target_key(self.stage, self.chapter_page.chapter.value())
         title = STAGES[self.stage] + " · 提示词"
-        if key in self.book.requests and not self.pages[self.stage].editor.document().isEmpty():
+        if key in self.book.requests and self._has_content():
             self._prompt_dialog(title, self.book.requests[key].messages, key)
             return
         try:
@@ -354,10 +379,10 @@ class NovelWorkspace(QWidget):
             self._error("无法预览", str(exc))
 
     def _generate(self) -> None:
-        if self.busy or self.stage not in self.pages:
+        if self.runner.busy or self.stage not in self.pages:
             return
         page = self.pages[self.stage]
-        if not page.editor.document().isEmpty():
+        if self._has_content():
             return
         try:
             messages = self._writing_messages()
@@ -368,91 +393,218 @@ class NovelWorkspace(QWidget):
         key = target_key(self.stage, number)
         label = f"第 {number} 章" if self.stage == "chapters" else STAGES[self.stage]
 
+        stage = self.stage
+
         def show_result(text: str) -> None:
-            if page is self.chapter_page:
-                text = generated_chapter_text(text)
-            page.set_content(text)
+            if stage == "chapters":
+                page.editor.setPlainText(generated_chapter_text(text))
+            else:
+                self._set_material(stage, text)
 
         self._request(key, label, messages, show_result)
 
     def _quote(self) -> None:
-        origin = STAGES[self.stage]
-        if self.stage == "chapters":
-            origin += f" · 第 {self.chapter_page.chapter.value()} 章"
         text = self.stack.currentWidget().selection()
         if not text.strip():
             self._error("未选中文字", "请先在当前页面选中想讨论的文字")
             return
-        self.revision_panel.attach(origin + "\n" + text)
+        self.revision_panel.attach(self._discussion_target().label + "\n" + text)
+
+    def _discussion_target(self) -> DiscussionSource:
+        if self.stage == "chapters":
+            number = self.chapter_page.chapter.value()
+            changed = self.book.chapters.get(number, "") != self.saved.chapters.get(number, "")
+            return DiscussionSource(self.stage, number, unsaved=changed)
+        if self.stage == "parameters":
+            changed = self.book.parameters != self.saved.parameters
+        else:
+            changed = self.book.texts[self.stage] != self.saved.texts[self.stage]
+        return DiscussionSource(self.stage, unsaved=changed)
+
+    def _discussion_context(self, *, preview: bool = False) -> DiscussionContext:
+        target = self._discussion_target()
+        snapshot = DiscussionSnapshot.copy(self.book, self.saved, target.stage, target.chapter)
+        panel = self.revision_panel
+        return build_context(snapshot, panel.session, allow_tools=panel.allow_tools.isChecked(), preview=preview)
 
     def _preview_discussion(self) -> None:
-        session = self.revision_panel.session
-        if session.draft.strip():
-            self._prompt_dialog("讨论 · 提示词", discussion_messages(session))
-        elif session.messages:
-            last = self.book.requests.get("chat")
-            messages = (Message("system", DISCUSSION), *session.messages[:-1])
-            if last and last.messages == messages:
-                self._prompt_dialog("讨论 · 提示词", last.messages, "chat")
-            else:
-                self._error("无法预览", "请输入新的讨论问题后查看待发提示词")
+        context = self._discussion_context(preview=True)
+        detail = "待发送" if context.question.strip() else "当前上下文"
+        detail += " · " + self.rail.model_combo.currentText()
+        try:
+            detail += " · " + api.get_config(self.selected_model()).model
+        except (OSError, ValueError):
+            detail += " · 配置不完整"
+        self._show_discussion_prompt("讨论 · 提示词", detail, discussion.preview_text(context))
+
+    def _show_discussion_prompt(self, title: str, detail: str, text: str) -> None:
+        dialog = PromptDialog(title, detail, (), self, text=text)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def _review_discussion(self) -> None:
+        recent = self.book.last_discussion
+        attempt = self._last_discussion_attempt
+        trace = attempt.trace if attempt else recent
+        if trace is None:
+            old = self.book.requests.get("chat")
+            if old:
+                self._prompt_dialog("讨论 · 请求记录", old.messages, "chat")
+            return
+        detail = f"{api.PROVIDER_LABELS.get(trace.provider, trace.provider)} · {trace.model} · {trace.usage_label()}"
+        text = discussion.trace_text(trace)
+        if attempt and (attempt.error or attempt.notice or attempt.cancelled or not attempt.text):
+            outcome = "已停止等待" if attempt.cancelled else attempt.error or attempt.notice or "未取得最终回复"
+            text = outcome + "\n\n" + text
+            if recent:
+                text += "\n\n── 作品最近一次完整讨论 ──\n" + recent.usage_label()
+                text += "\n\n" + discussion.trace_text(recent)
+        self._show_discussion_prompt("讨论 · 请求记录", detail, text)
+
+    def _discussion_controls(self) -> None:
+        self.revision_panel.trace_button.setVisible(bool(
+            self._last_discussion_attempt or self.book.last_discussion or self.book.requests.get("chat")
+        ))
+
+    def _discussion_progress(self, text: str, _fraction: float) -> None:
+        if self.chat_runner.busy:
+            self.revision_panel.set_progress(text)
 
     def _discuss(self) -> None:
-        if self.busy:
+        if self.chat_runner.busy:
             return
         try:
-            messages = discussion_messages(self.revision_panel.session)
+            context = self._discussion_context()
         except ValueError as exc:
             self._error("无法发送", str(exc))
             return
-        self._request("chat", "讨论", messages,
-                      lambda text: self.revision_panel.accept_reply(messages[-1], text))
+        config = self._configured_model()
+        if config is None:
+            return
+        panel = self.revision_panel
+        message_index = len(panel.session.messages)
+        panel.set_progress("等待模型回复")
+
+        def accept(result: discussion.DiscussionResult, token: CancelToken) -> tuple[str, str]:
+            if token.cancelled and not result.cancelled:
+                result = discussion.DiscussionResult(result.trace, result.sources, cancelled=True)
+            self._last_discussion_attempt = result
+            complete = bool(result.text.strip()) and not result.cancelled and not result.error
+            self.book.record_discussion(result.trace, complete=complete and not result.notice)
+            self._discussion_controls()
+            if result.cancelled:
+                panel.set_progress("")
+                return "已停止等待", "远端可能仍在处理，问题和引用已保留"
+            if result.error:
+                panel.set_progress("")
+                return "请求失败", result.error
+            if complete:
+                turn = DiscussionTurn(message_index, context.snapshot.stage, context.snapshot.chapter,
+                                      context.quote, result.sources)
+                panel.accept_reply(context.question, result.text, turn)
+            reads = sum(call.executed for reply in result.trace.rounds for call in reply.calls)
+            panel.set_progress(f"已查阅 {reads} 次" if reads else "")
+            if result.notice:
+                return "请检查模型回复", result.notice
+            return "讨论已回复 · 未保存", ""
+
+        self._start_request("chat", "讨论",
+                            lambda token, report: discussion.discuss(config, context, token, report), accept)
+
+    def _configured_model(self) -> api.APIConfig | None:
+        try:
+            return api.get_config(self.selected_model())
+        except (OSError, ValueError) as exc:
+            self._error("模型配置不可用", str(exc))
+            return None
 
     def _request(self, key: str, label: str, messages: tuple[Message, ...],
                  accept: Callable[[str], None]) -> None:
-        try:
-            config = api.get_config(self.selected_model())
-        except (OSError, ValueError) as exc:
-            self._error("模型配置不可用", str(exc))
+        config = self._configured_model()
+        if config is None:
             return
-        token = CancelToken()
-        self.problem.hide()
-        action = "AI 正在回复" if key == "chat" else f"正在生成{label}"
-        self.status.set_busy(action, self._location())
-        self.status.set_right(self.book.usage_label())
 
-        def cancelled() -> None:
-            self._error("已停止等待", "远端可能仍在处理，当前内容未改动", finished=True)
-
-        def success(reply: text_model.Reply) -> None:
+        def use_reply(reply: text_model.Reply, token: CancelToken) -> tuple[str, str]:
             if token.cancelled:
-                cancelled()
-                return
+                return "已停止等待", "远端可能仍在处理，当前内容未改动"
             self.book.record(key, reply.request)
             if reply.text.strip():
                 accept(reply.text)
             if reply.notice:
-                self._error("请检查模型回复", f"{label} · {reply.notice}", finished=True)
-            else:
-                text = "讨论已回复" if key == "chat" else f"{label}已生成"
-                self.status.set_done(text + " · 未保存", self._location())
-                self.status.set_right(self.book.usage_label())
+                return "请检查模型回复", reply.notice
+            return f"{label}已生成 · 未保存", ""
 
-        self.runner.run(
-            lambda: text_model.complete(config, messages, token),
+        self._start_request("writing", label, lambda token, _: text_model.complete(config, messages, token), use_reply)
+
+    def _start_request(
+        self,
+        channel: str,
+        label: str,
+        work: Callable[[CancelToken, Callable[[str, float], None]], ReplyType],
+        accept: Callable[[ReplyType, CancelToken], tuple[str, str]],
+    ) -> None:
+        token = CancelToken()
+        self.problem.hide()
+        chat = channel == "chat"
+        runner = self.chat_runner if chat else self.runner
+        action = "AI 讨论" if chat else f"生成{label}"
+
+        def finish(title: str, reason: str = "") -> None:
+            self.status.remove_task(channel, token)
+            if reason:
+                self.problem.setText(f"{label} · {reason}")
+                self.problem.show()
+            if self.status.selected_task() is not None:
+                self.status.set_context(title + " · " + self._location())
+                self._running_usage()
+                return
+            show = self.status.set_error if reason else self.status.set_done
+            show(title, self._location())
+            tracked = self._last_discussion_attempt
+            self.status.set_right(self.book.usage_label(tracked.trace if chat and tracked else None))
+
+        def cancelled() -> None:
+            if chat:
+                self.revision_panel.set_progress("")
+            finish("已停止等待", "远端可能仍在处理，当前内容未改动")
+
+        def failed(exc: BaseException) -> None:
+            if chat:
+                self.revision_panel.set_progress("")
+            finish("请求失败", str(exc) or type(exc).__name__)
+
+        task = runner.run(
+            lambda report: work(token, report),
+            pass_progress=True,
             cancel_token=token,
-            on_success=success,
-            on_error=lambda exc: self._error("请求失败", str(exc) or type(exc).__name__, finished=True),
+            on_success=lambda reply: finish(*accept(reply, token)),
+            on_error=failed,
             on_cancelled=cancelled,
         )
+        if task is not None:
+            self.status.start_task(channel, token, lambda: TaskText(
+                action, location=self._location(), stopping=token.cancelled))
+            self._running_usage()
 
-    def _set_busy(self, busy: bool) -> None:
+    def _running_usage(self) -> None:
+        if self.book.last_request or self.book.total_tokens or self.book.missing_usage:
+            total = self.book.total_tokens
+            missing = self.book.missing_usage
+            if missing and not total:
+                self.status.set_right("Token 未提供")
+            else:
+                self.status.set_right(f"累计 {total:,} Token" + ("（不含缺失）" if missing else ""))
+
+    def _sync_controls(self) -> None:
         for widget in (self.rail.new_button, self.rail.open_button, self.rail.model_combo,
-                       self.rail.config_button, self.chapter_page.chapter, self.parameters_page):
-            widget.setEnabled(not busy)
-        for page in self.pages.values():
-            page.editor.setReadOnly(busy)
-        self.revision_panel.set_busy(busy)
+                       self.rail.config_button):
+            widget.setEnabled(not self.busy)
+        self.parameters_page.setEnabled(not self.runner.busy)
+        self.chapter_page.chapter.setEnabled(not self.runner.busy)
+        self.chapter_page.editor.setReadOnly(self.runner.busy)
+        self.revision_panel.set_busy(self.chat_runner.busy)
         self._buttons()
 
     def _location(self) -> str:
@@ -467,37 +619,40 @@ class NovelWorkspace(QWidget):
             self.status.set_idle(self._location())
         self.status.set_right(self.book.usage_label())
 
-    def _error(self, title: str, reason: str, *, finished: bool = False) -> None:
+    def _error(self, title: str, reason: str) -> None:
         self.problem.setText(reason)
         self.problem.show()
-        if finished or not self.busy:
+        if not self.busy:
             self.status.set_error(title, self._location())
             self.status.set_right(self.book.usage_label())
 
     # Feature 生命周期
     @property
     def busy(self) -> bool:
-        return self.runner.busy
+        return self.runner.busy or self.chat_runner.busy
 
     def enter(self) -> None:
         self.rail.refresh_model()
-        self._idle()
 
     def can_leave(self) -> bool:
-        if self.busy or not self._confirm_leave():
+        if self.busy:
+            return True
+        if not self._confirm_leave():
             return False
         if self.dirty:
             self._load(self.project, deepcopy(self.saved))
         return True
 
     def can_close(self) -> bool:
-        if self.busy and self.dirty:
-            self._error("任务运行中", "请先停止当前任务，再处理未保存的作品")
-            return False
         return self._confirm_leave()
 
-    def cancel_selected(self, _channel: str | None) -> None:
-        self.runner.cancel_current()
+    def cancel_selected(self, channel: str | None) -> None:
+        if channel == "chat":
+            self.chat_runner.cancel_current()
+        elif channel == "writing":
+            self.runner.cancel_current()
+        self.status.render_task()
 
     def cancel_all(self) -> None:
         self.runner.cancel_current()
+        self.chat_runner.cancel_current()

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Awaitable
 from dataclasses import dataclass
 
 from httpx import InvalidURL
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIError
+from openai.types.chat import ChatCompletion
 
 from core.common import api_providers as api
 from core.common.cancellation import CancelToken
@@ -29,7 +31,7 @@ class Reply:
         return ""
 
 
-def _usage(response) -> Usage:
+def response_usage(response: object) -> Usage:
     data = getattr(response, "usage", None)
 
     def value(field: str) -> int | None:
@@ -39,21 +41,23 @@ def _usage(response) -> Usage:
     return Usage(value("prompt_tokens"), value("completion_tokens"), value("total_tokens"))
 
 
-def _estimate(text: str) -> int:
+def estimate_tokens(text: str) -> int:
     """沿用项目的字符估算公式，不用于控制请求或累计实测值。"""
     cjk = sum("\u3400" <= c <= "\u9fff" for c in text)
     return math.ceil(cjk / 1.5 + (len(text) - cjk) / 4)
 
 
-async def _send(config: api.APIConfig, messages: tuple[Message, ...], token: CancelToken):
+async def _send_chat(config: api.APIConfig, messages: list[dict], token: CancelToken,
+                     tools: list[dict] | None = None) -> ChatCompletion:
     token.raise_if_cancelled()
     async with api.AsyncOpenAI(api_key=config.api_key, base_url=config.base_url,
                                max_retries=0) as client:
         token.raise_if_cancelled()
         task = asyncio.create_task(client.chat.completions.create(
             model=config.model,
-            messages=[{"role": m.role, "content": m.content} for m in messages],
+            messages=messages,
             extra_body=api.request_options(config.provider),
+            **({"tools": tools} if tools else {}),
         ))
         try:
             while not task.done():
@@ -66,18 +70,34 @@ async def _send(config: api.APIConfig, messages: tuple[Message, ...], token: Can
                 await asyncio.gather(task, return_exceptions=True)
 
 
-def complete(config: api.APIConfig, messages: tuple[Message, ...], token: CancelToken) -> Reply:
-    """只发预览所用的消息，服务密钥和地址不进入作品。"""
-    if not messages or not messages[-1].content.strip():
-        raise ValueError("提示词不能为空")
-    token.raise_if_cancelled()
+async def _send(config: api.APIConfig, messages: tuple[Message, ...], token: CancelToken) -> ChatCompletion:
+    return await _send_chat(config, [{"role": m.role, "content": m.content} for m in messages], token)
+
+
+def _tool_rejection(exc: APIStatusError) -> bool:
+    body = exc.body
+    if isinstance(body, dict):
+        body = body.get("error", body)
+    if isinstance(body, dict):
+        body = " ".join(str(body.get(key, "")) for key in ("code", "param", "message"))
+    if exc.status_code not in (400, 422, 501) or not isinstance(body, str):
+        return False
+    body = body.lower()
+    return (any(word in body for word in ("tool", "function call", "function_call"))
+            and any(word in body for word in ("not support", "unsupported", "not implement",
+                                              "not allowed", "unknown", "不支持")))
+
+
+async def _checked(request: Awaitable[ChatCompletion], *, tools: bool = False) -> ChatCompletion:
     try:
-        response = asyncio.run(_send(config, messages, token))
+        return await request
     except APITimeoutError:
         raise ValueError("等待模型响应超时，远端可能仍在处理") from None
     except APIConnectionError:
         raise ValueError("无法连接模型服务，请检查网络和服务地址") from None
     except APIStatusError as exc:
+        if tools and _tool_rejection(exc):
+            raise ValueError("服务或模型不支持作品查阅工具。可关闭查阅工具后重新发送") from None
         reason = {
             400: "请求无法处理，请检查模型支持的参数及上下文长度",
             401: "鉴权失败，请检查 API 密钥",
@@ -87,6 +107,8 @@ def complete(config: api.APIConfig, messages: tuple[Message, ...], token: Cancel
             413: "服务端拒绝过大的请求，请核对材料及模型上下文长度",
             429: "服务限流或配额不足，请检查服务商账户",
         }.get(exc.status_code, "模型服务请求失败")
+        if tools and exc.status_code in (400, 422):
+            reason = "服务拒绝讨论请求，请检查工具协议兼容性及上下文长度"
         raise ValueError(f"{reason}（HTTP {exc.status_code}）") from None
     except InvalidURL:
         raise ValueError("模型服务地址无效，请检查连接配置") from None
@@ -94,15 +116,27 @@ def complete(config: api.APIConfig, messages: tuple[Message, ...], token: Cancel
         # SDK 的解析异常可能携带响应原文，不能把它交给界面或任务日志。
         raise ValueError("模型请求或响应格式异常，请检查服务的对话接口配置") from None
 
+
+async def request_chat(config: api.APIConfig, messages: list[dict], token: CancelToken,
+                       tools: list[dict] | None) -> ChatCompletion:
+    return await _checked(_send_chat(config, messages, token, tools), tools=bool(tools))
+
+
+def complete(config: api.APIConfig, messages: tuple[Message, ...], token: CancelToken) -> Reply:
+    """只发预览所用的消息，服务密钥和地址不进入作品。"""
+    if not messages or not messages[-1].content.strip():
+        raise ValueError("提示词不能为空")
+    token.raise_if_cancelled()
+    response = asyncio.run(_checked(_send(config, messages, token)))
     token.raise_if_cancelled()
     choices = getattr(response, "choices", None)
     first = choices[0] if isinstance(choices, list) and choices else None
     content = getattr(getattr(first, "message", None), "content", None)
     text = content if isinstance(content, str) else ""
-    usage = _usage(response)
+    usage = response_usage(response)
     estimate = None
     if usage.actual is None and text.strip():
-        estimate = _estimate("".join(m.content for m in messages)) + _estimate(text)
+        estimate = estimate_tokens("".join(m.content for m in messages)) + estimate_tokens(text)
     model = getattr(response, "model", None)
     reason = getattr(first, "finish_reason", None)
     record = RequestRecord(messages, config.provider, config.model,

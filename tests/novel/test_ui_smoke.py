@@ -25,9 +25,11 @@ from core.gui.pages.novel.content_page import PromptDialog
 
 
 def wait(workspace):
-    if workspace.busy:
+    for runner in (workspace.runner, workspace.chat_runner):
+        if not runner.busy:
+            continue
         loop = QEventLoop()
-        workspace.runner.task_finished.connect(loop.quit)
+        runner.task_finished.connect(loop.quit)
         QTimer.singleShot(15000, loop, loop.quit)
         loop.exec()
     QApplication.processEvents()
@@ -119,7 +121,7 @@ def test_default_parameters_and_unrestricted_navigation(workspace, server, tmp_p
         assert w.stage == key and row.isChecked()
         assert w.stack.currentWidget() is w.pages.get(key, w.parameters_page)
         assert panel.isVisible() and panel.input.toPlainText() == "我打算改写结尾"
-    controls = [x.text() for cls in (QPushButton, QLabel) for x in w.host.findChildren(cls)]
+    controls = [x.text() for cls in (QPushButton, QLabel) for x in w.window().findChildren(cls)]
     for removed in ("待复审", "重新生成", "质量闭环", "工作流总览", "运行完整流程",
                     "未开始", "部分完成", "已完成", "阶段详情", "分步生成", "应用所选"):
         assert not any(removed in label for label in controls)
@@ -157,7 +159,12 @@ def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, mon
         w.generate_button.click()
         wait(w)
         assert w.stage == key and not w.generate_button.isEnabled()
-        assert len(server) == number and editor.toPlainText() == f"第 {number} 次回应\n\n第二段 🍃\n"
+        text = f"第 {number} 次回应\n\n第二段 🍃\n"
+        assert len(server) == number
+        if key in MATERIALS:
+            assert w.book.texts[key] == text and editor.isReadOnly()
+        else:
+            assert editor.toPlainText() == text
         assert w.dirty and w.save_button.isEnabled()
         assert "输入 13" in w.status._right.text() and f"作品累计 {number * 20}" in w.status._right.text()
         assert "test-only-key" not in (root / FILENAME).read_text(encoding="utf-8")
@@ -170,8 +177,9 @@ def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, mon
         assert w.saved.requests.get(w.book.last_request) is None
         if number == 6:
             assert "只写第 2 章" in before and chapters.value() == 2
-        text = f"作者第 {number} 处改动\n\n  保留空白\n"
-        editor.setPlainText(text)
+        if key == "chapters":
+            text = f"作者第 {number} 处改动\n\n  保留空白\n"
+            editor.setPlainText(text)
         previous.append(text)
         w.save_button.click()
         assert not w.dirty and w.stage == key
@@ -187,7 +195,7 @@ def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, mon
     assert w.chapter_page.editor.toPlainText() == previous[5]
     assert w.book.total_tokens == 120 and not w.dirty
     w.rail.rows["world"].click()
-    w.pages["world"].editor.setPlainText("新规则：只收纸票。")
+    w._set_material("world", "新规则：只收纸票。")
     w.save_button.click()
     assert "可能受影响" in w.status._context.text()
     assert "人物设计" in w.status._context.text() and "正文创作" in w.status._context.text()
@@ -202,11 +210,11 @@ def test_missing_or_unsaved_input_only_affects_generation(workspace, server, tmp
     w.generate_button.click()
     assert "世界设定" in w.problem.text() and "人物设计" in w.problem.text()
     assert not server and w.stage == "structure"
-    w.pages["world"].editor.setPlainText("新规则")
+    w._set_material("world", "新规则")
     w.generate_button.click()
     assert "已修改" in w.problem.text() and not server
     for stage in MATERIALS:
-        w.pages[stage].editor.setPlainText(f"手写{stage}")
+        w._set_material(stage, f"手写{stage}")
     w.rail.rows["chapters"].click()
     w.chapter_page.chapter.setValue(2)
     w.save_button.click()
@@ -230,6 +238,23 @@ def test_missing_or_unsaved_input_only_affects_generation(workspace, server, tmp
     assert len(server) == 1
 
 
+def test_discussion_preview_without_a_question(workspace, server):
+    from core.generation.discussion_context import RULES
+
+    panel = workspace.revision_panel
+    assert panel.preview.isEnabled() and not panel.send.isEnabled()
+    text, info = preview(panel.preview)
+    assert RULES in text and "当前上下文" in info and "【作者的问题】" not in text
+    assert "作品材料目录" in text and "作品查阅工具已关闭" in text
+    panel.allow_tools.click()
+    assert '"name": "read_passage"' in preview(panel.preview)[0]
+    assert not workspace.dirty
+    panel.attach("第 1 章\n风起了。")
+    text, info = preview(panel.preview)
+    assert "风起了。" in text and "当前上下文" in info
+    assert not panel.send.isEnabled() and not server
+
+
 def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path):
     w = workspace
     root = tmp_path / "讨论"
@@ -251,17 +276,22 @@ def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path):
     before, _ = preview(panel.preview)
     panel.send.click()
     wait(w)
-    assert len(server) == 1 and before == display_messages(w.book.requests["chat"].messages)
+    assert len(server) == 1 and before.startswith(display_messages(w.book.last_discussion.messages))
+    assert "tools" not in server[0]
     assert "他没上船。\n雨停了。" in server[0]["messages"][-1]["content"]
-    assert "留下这行" not in str(server) and "最后一班" not in str(server)
+    assert "留下这行" in str(server) and "最后一班" in str(server) and "未保存" in str(server)
     assert not panel.input.toPlainText() and not panel.session.quote
-    assert preview(panel.preview)[0] == before
+    recorded, usage = preview(panel.trace_button)
+    assert "这句话怎么理解？" in recorded and "第 1 次回应" in recorded and "合计 20" in usage
+    assert "【作者的问题】" not in preview(panel.preview)[0]
     w.rail.rows["world"].click()
     panel.input.setPlainText("接下来呢？")
     panel.send.click()
     wait(w)
     assert [m["role"] for m in server[1]["messages"]] == ["system", "user", "assistant", "user"]
     assert "第 1 次回应" in server[1]["messages"][2]["content"]
+    assert "雨停了" in server[1]["messages"][1]["content"]
+    assert "留下这行" not in str(server[1])
     assert editor.toPlainText() == text and w.book.chapters[1] == text
     panel.new_button.click()
     panel.input.setPlainText("单独一段讨论")
@@ -275,8 +305,52 @@ def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path):
     assert w.open_project(root)
     assert panel.input.toPlainText() == "还没发出去" and panel.history.count() == 2
     panel.history.setCurrentIndex(1)
-    assert len(panel.session.messages) == 4 and "雨停了" in panel.session.messages[0].content
+    assert len(panel.session.messages) == 4 and panel.session.messages[0].content == "这句话怎么理解？"
+    assert "雨停了" in panel.session.turns[0].quote
+    assert "单独一段讨论" in preview(panel.trace_button)[0]
     assert w.book.chapters == {1: text}
+
+
+def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(workspace, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    w = workspace
+    begin(w, tmp_path / "主动查阅")
+    w._set_material("world", "只有渡口能退票。")
+    w.rail.rows["chapters"].click()
+    w.chapter_page.editor.setPlainText("退票\n渡口有风。")
+    panel = w.revision_panel
+    panel.allow_tools.setChecked(True)
+    panel.input.setPlainText("这里能退票吗？")
+    calls = []
+
+    async def respond(config, messages, token, tools):
+        calls.append(list(messages))
+        assert len(tools) == 6
+        if len(calls) == 1:
+            tool = SimpleNamespace(type="function", id="world-1", function=SimpleNamespace(
+                name="read_material", arguments='{"stage":"world"}'))
+            return SimpleNamespace(choices=[SimpleNamespace(finish_reason="tool_calls", message=SimpleNamespace(
+                content=None, tool_calls=[tool]))])
+        assert "只有渡口能退票" in messages[-1]["content"]
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(
+            content="可以。见世界设定第 1 行。"))])
+
+    monkeypatch.setattr(text_model, "request_chat", respond)
+    panel.send.click()
+    w.chapter_page.chapter.setValue(2)
+    w.chapter_page.editor.setPlainText("下一章在码头。")
+    wait(w)
+    assert len(calls) == 2 and "下一章" not in str(calls)
+    assert panel.session.turns[0].chapter == 1 and "第 2 章" in panel.target.text()
+    assert panel.progress.text() == "已查阅 1 次"
+    source_button = next(button for button in panel.findChildren(QPushButton) if button.text().startswith("来源"))
+    sources, _ = preview(source_button)
+    assert "第 1 章正文 · 第 1–2 行（未保存）" in sources
+    assert "世界设定 · 第 1 行（未保存）" in sources
+    recorded, _ = preview(panel.trace_button)
+    assert '"stage":"world"' in recorded.replace("\\", "") and "只有渡口能退票" in recorded
+    assert w.book.chapters == {1: "退票\n渡口有风。", 2: "下一章在码头。"}
 
 
 def test_switch_close_open_save_and_discard_preserve_the_right_project(workspace, tmp_path, monkeypatch):
@@ -284,15 +358,15 @@ def test_switch_close_open_save_and_discard_preserve_the_right_project(workspace
     root = tmp_path / "原作"
     begin(w, root)
     w.rail.rows["world"].click()
-    w.pages["world"].editor.setPlainText("未保存设定")
+    w._set_material("world", "未保存设定")
     w.revision_panel.input.setPlainText("未保存讨论")
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Cancel)
-    w.host.navigation.setCurrentIndex(2)
-    assert w.host.current is w and w.dirty
+    w.window().navigation.setCurrentIndex(2)
+    assert w.window().current is w and w.dirty
     assert not w.open_project(root) and not w.new_project(tmp_path / "空作品")
     assert not (tmp_path / "空作品").exists()
     close = QCloseEvent()
-    w.host.closeEvent(close)
+    w.window().closeEvent(close)
     assert not close.isAccepted()
     assert w.project.root == root.resolve()
     assert w.pages["world"].editor.toPlainText() == "未保存设定"
@@ -310,7 +384,7 @@ def test_switch_close_open_save_and_discard_preserve_the_right_project(workspace
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Save)
     assert w.can_leave() and not w.dirty
     assert ProjectFile.open(root)[1].texts["world"] == "未保存设定"
-    w.pages["world"].editor.setPlainText("此次放弃")
+    w._set_material("world", "此次放弃")
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Discard)
     assert not w.open_project(tmp_path / "不存在")
     assert w.pages["world"].editor.toPlainText() == "此次放弃"
@@ -324,11 +398,11 @@ def test_empty_reply_and_connection_error_preserve_input(workspace, monkeypatch,
     w.rail.rows["world"].click()
     calls = []
 
-    def fail(config, messages, token):
+    async def fail(config, messages, token, tools):
         calls.append(messages)
         raise ValueError("模拟断网")
 
-    monkeypatch.setattr(text_model, "complete", fail)
+    monkeypatch.setattr(text_model, "request_chat", fail)
     panel = w.revision_panel
     panel.input.setPlainText("请帮我分析")
     panel.attach("不要丢失引用")
@@ -374,7 +448,7 @@ def test_changing_pages_while_waiting_keeps_the_original_target(workspace, tmp_p
     root = tmp_path / ("长路径作品" * 12)
     begin(w, root)
     for stage in MATERIALS:
-        w.pages[stage].editor.setPlainText("手填的上游材料")
+        w._set_material(stage, "手填的上游材料")
     w.chapter_page.editor.setPlainText("第一章")
     w.save_button.click()
     w.rail.rows["chapters"].click()
@@ -389,10 +463,10 @@ def test_changing_pages_while_waiting_keeps_the_original_target(workspace, tmp_p
     assert w.book.texts["characters"] == "手填的上游材料"
     assert "第 2 章" in w.status._state._text.text() and w.dirty
     assert str(root.resolve()) in w.status._context.toolTip()
-    assert w.chapter_page.chapter.isEnabled() and not w.pages["characters"].editor.isReadOnly()
+    assert w.chapter_page.chapter.isEnabled() and w.pages["characters"].editor.isReadOnly()
 
 
-def test_material_preview_edit_quote_save_and_plain_chapter(workspace, tmp_path, monkeypatch):
+def test_material_render_quote_save_and_plain_chapter(workspace, tmp_path, monkeypatch):
     from core.generation.novel import RequestRecord, Usage
 
     w = workspace
@@ -413,38 +487,27 @@ def test_material_preview_edit_quote_save_and_plain_chapter(workspace, tmp_path,
     for stage in MATERIALS:
         w.rail.rows[stage].click()
         page = w.pages[stage]
-        assert page.editor.isVisible() and not page.tabs.isTabEnabled(0)
+        assert page.editor.isVisible() and page.editor.isReadOnly()
         w.generate_button.click()
         wait(w)
-        assert page.preview.isVisible() and page.preview.isReadOnly()
-        assert page.editor.toPlainText() == source == w.book.texts[stage]
-        rendered = page.preview.toPlainText()
+        assert page.editor.isVisible() and page.editor.isReadOnly()
+        assert w.book.texts[stage] == source
+        rendered = page.editor.toPlainText()
         assert "本章推进：末班船停航。\n钟快了七分钟。" in rendered and "**" not in rendered
-        doc = page.preview.document()
+        doc = page.editor.document()
         assert doc.begin().blockFormat().headingLevel() == 2
         assert doc.find("目标").charFormat().fontWeight() >= 600
         assert doc.find("回家").currentList() is not None
         assert doc.find("退票").currentTable() is not None
-        assert page.preview.textCursor().position() == 0
-        page.preview.setTextCursor(doc.find("目标：回家"))
+        assert page.editor.textCursor().position() == 0
+        page.editor.setTextCursor(doc.find("目标：回家"))
         w.revision_panel.quote_button.click()
-        assert w.revision_panel.session.quote == STAGES[stage] + "\n目标：回家"
-        page.tabs.setCurrentWidget(page.editor)
-        assert page.editor.isVisible() and not page.editor.isReadOnly()
-        page.editor.moveCursor(QTextCursor.End)
-        page.editor.insertPlainText("\n**修改：**风停了。\n")
-        changed = page.editor.toPlainText()
-        page.tabs.setCurrentWidget(page.preview)
-        assert "修改：风停了。" in page.preview.toPlainText()
-        assert w.save()
-        assert not w.dirty and w.saved.texts[stage] == changed
-        page.tabs.setCurrentWidget(page.editor)
-        page.tabs.setCurrentWidget(page.preview)
-        assert not w.dirty
+        assert w.revision_panel.session.quote == STAGES[stage] + "（未保存）\n目标：回家"
+        assert w.save() and w.saved.texts[stage] == source
     assert w.open_project(root)
-    assert all(w.pages[key].editor.toPlainText() == changed for key in MATERIALS)
+    assert all(w.book.texts[key] == source for key in MATERIALS)
     w.rail.rows["chapters"].click()
-    assert w.chapter_page.tabs is None
+    assert not w.chapter_page.editor.isReadOnly()
     before, _ = preview(w.preview_button)
     assert "**本章推进：**末班船停航。" in before and "只输出纯文本" in before
     w.generate_button.click()
@@ -457,8 +520,8 @@ def test_material_preview_edit_quote_save_and_plain_chapter(workspace, tmp_path,
     assert w.chapter_page.editor.toPlainText() == author_text == w.book.chapters[1]
     assert w.new_project(tmp_path / "空白作品")
     w.rail.rows["world"].click()
-    assert w.pages["world"].editor.isVisible() and not w.pages["world"].tabs.isTabEnabled(0)
-    assert w.pages["world"].preview.document().isEmpty()
+    assert w.pages["world"].editor.isVisible() and w.pages["world"].editor.isReadOnly()
+    assert w.pages["world"].editor.document().isEmpty()
 
 
 def test_preview_preserves_code_and_ignores_embedded_html(workspace):
@@ -467,8 +530,8 @@ def test_preview_preserves_code_and_ignores_embedded_html(workspace):
         "```markdown\n## 标题\n\n**目标：**回家\n\n"
         "示例 `**标签：**原文`\n\n<img src='file:///image.png'>\n```\n"
     )
-    page.set_content(source)
-    assert page.preview.toPlainText().startswith("标题\n目标：回家")
-    assert "**标签：**原文" in page.preview.toPlainText()
-    assert "<img src=" in page.preview.toPlainText()
-    assert page.editor.toPlainText() == source
+    workspace._set_material("world", source)
+    assert page.editor.toPlainText().startswith("标题\n目标：回家")
+    assert "**标签：**原文" in page.editor.toPlainText()
+    assert "<img src=" in page.editor.toPlainText()
+    assert workspace.book.texts["world"] == source

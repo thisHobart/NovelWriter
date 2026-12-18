@@ -338,6 +338,12 @@ def test_workspace_guards_project_configuration_exit_and_preserves_drafts(
             workspace.open_project()
         with pytest.raises(WorkspaceError, match="修改"):
             workspace.configure_comfy()
+        # The unsaved prompt still needs a decision even though tasks may run in the background.
+        def keep_edit(_parent, title, *_):
+            assert title == "尚有未保存修改"
+            return QMessageBox.Cancel
+
+        monkeypatch.setattr(QMessageBox, "question", keep_edit)
         window.open_feature("novel")
         assert window._mode == "video"
         text.release.set()

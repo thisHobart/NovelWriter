@@ -12,7 +12,7 @@
 | 读取材料 | 作品目录、目标阶段、正文章号（适用时） | 已确认材料及来源。缺项返回材料名称和所属阶段，不能用文件数量替代检查 |
 | 生成 | 当前要求、已读取材料、模型选择 | 返回可编辑内容、本次实际提示词、模型信息及可用的用量数据。失败或取消不替换原文 |
 | 保存 | 作品目录与当前作品 | 成功后界面显示保存位置和可能受影响的下游范围。失败保留当前编辑，不联动写入其他阶段 |
-| 与 AI 讨论 | 当前会话、问题、引用选段 | 回复进入讨论区，不能直接替换作者已保存的文本 |
+| 与 AI 讨论 | 发送时的作品快照、当前会话、问题、明确引用和查阅开关 | 回复和来源进入讨论区，作者决定是否修改稿件 |
 
 用量按请求区分输入和输出。服务返回值、估算值和未提供须明确标识，缺失值不得当作零。生成记录不包含 API 密钥。
 
@@ -25,7 +25,9 @@
 | `build_messages(book, stage, chapter=1)` | 输入已保存的 `Novel`，返回 `tuple[Message, ...]`。按系统消息、用户消息的顺序组织完整输入。缺项抛出含页面名称或章号的 `ValueError` |
 | `chapter_plan(text, chapter)` | 识别行首「第 1 章 标题」、相应 Markdown 标题及旧稿的「【第 1 章场景】」。保留公共说明和同章大纲、场景。存在明确分章却找不到目标时提示补齐。没有可识别章号时原样使用整份规划 |
 | `generated_chapter_text(text)` | 仅在新正文回复进入编辑区时，去除整篇外层的常见代码围栏、行首标题井号和成对的加粗星号。保留自然段与缩进。旧稿、作者编辑和讨论均不经过此处理 |
-| `discussion_messages(session)` | 以系统消息开头，带上当前 `Conversation.messages`，再拼入可选的 `quote` 和必填的 `draft`。其他会话和未引用材料不参与 |
+| `DiscussionSnapshot.copy(book, saved, stage, chapter)` | 从编辑缓冲复制不可变的作品资料，按已保存内容标记未保存位置。章节和材料行号按原文计算 |
+| `build_context(snapshot, session, allow_tools=...)` | 构建系统规则、作品参数、材料目录、当前页面、当前会话、明确选段和问题。正文页补充本章规划，允许缺项。预览可留空问题 |
+| `discuss(config, context, token, progress)` | 调用对话模型，按开关发送工具定义。返回最终回复、来源、逐次用量和请求记录。工具关闭时仅发一次文字请求 |
 | `display_messages(messages)` | 加上角色标识供只读展示。角色标识与窗口中的模型、用量信息不进入正文提示词 |
 | `complete(config, messages, token)` | 工作线程执行一次对话请求，返回 `Reply(text, request)`。`notice` 提示空文、过滤或达到服务端长度上限。停止时抛出 `GenerationCancelled` |
 | `Novel.record(key, request)` | 更新目标最近一次请求、作品最近请求键、实测累计或用量缺失次数。不创建稿件版本 |
@@ -35,6 +37,19 @@
 界面准备生成或预览时先对照当前编辑与已保存副本。作品未保存，或必要参数、上游材料及相关前文有未保存修改时，先提示作者保存。预览不会执行网络请求。参数和材料不变时，发送与预览使用相同的消息构建函数。已发送的消息按当时的记录回看。
 
 公共层通过 `get_config(provider)` 提供接口地址、模型和密钥。调用 `AsyncOpenAI` 时关闭 SDK 自动重试，沿用 `request_options(provider)` 中的官方服务选项。生成和讨论均不指定输出 Token 上限，不按估算删减输入。服务异常按类型和 HTTP 状态提示，不在错误消息中回显服务响应正文。
+
+### 讨论工具
+
+| 工具 | 参数及结果 |
+|---|---|
+| `get_work_overview` | 无参数。返回当前对象和材料目录 |
+| `read_material` | `stage` 为参数或四个材料阶段。返回全文和来源 |
+| `read_chapter` | `chapter` 为正整数。返回该章正文全文和来源 |
+| `read_chapter_plan` | `chapter` 为正整数。按 `chapter_plan()` 的分章规则返回原文片段和各自位置 |
+| `search_work` | `query` 为关键词，可选 `stage`、`chapter`、`offset` 和 `limit`。按字面搜索全文，返回原文命中、位置和下一页偏移 |
+| `read_passage` | `stage`、`first_line`、`last_line`。正文另需 `chapter`。返回原文闭区间片段，扩大行号即可读取上下文 |
+
+工具参数使用 JSON 对象。阶段必须匹配作品阶段标识，行号和章号从 1 开始。工具调用由 `assistant.tool_calls` 发起，结果用 `role=tool` 和对应 `tool_call_id` 返回。一次响应最多接受 12 个调用，一轮讨论最多执行 8 轮工具调用。重复调用反馈已查询，整批重复时结束。请求在失败后停止，可由作者修改问题或关闭工具后重发。
 
 ## 2. 作品参数
 
@@ -63,12 +78,15 @@
 | `parameters`、`provider` | 上表六个字段及服务商标识，服务商为 `hosted-llm`、`deepseek` 或 `qwen` |
 | `texts` | 四个阶段键对应的完整文本 |
 | `chapters` | 章号到正文的映射。JSON 键是正整数的十进制字符串，载入后转为整数 |
-| `conversations` | 会话列表，每项保存 `title`、`messages`、`draft`、`quote`。会话消息角色只允许 `user` 和 `assistant` |
-| `requests` | 四份材料、每个 `chapter:N` 及讨论 `chat` 各自最近一次收到响应的请求记录 |
-| `last_request` | 最近一次请求的键。还没有记录时为空字符串 |
+| `conversations` | 会话列表，每项保存 `title`、`messages`、`draft`、`quote` 和 `turns`。轮次记录对应用户消息位置、阶段、章号、明确引用和来源。会话消息角色只允许 `user` 和 `assistant` |
+| `requests` | 四份材料和每个 `chapter:N` 的最近生成记录。兼容旧版的 `chat` 记录 |
+| `last_discussion` | 最近一次完整讨论。记录首个请求的消息、工具定义、服务选项、模型及各次响应、调用参数、工具结果和用量 |
+| `last_request` | 最近一次请求的键。完整讨论使用 `discussion`。还没有记录时为空字符串 |
 | `total_tokens`、`missing_usage` | 作品累计实际 Token 和没有可确认总量的请求次数 |
 
 `RequestRecord` 保存 `messages`、`provider`、`model`、`returned_model`、`usage`、`finish_reason` 和可选 `estimated_total`。每条消息含 `role`、`content`。实际提示词可能包含先前保存的全文，分发样稿前须同时检查正文、讨论与请求记录。密钥与服务地址留在[公共配置](../interfaces.md#3-配置与通知)。
+
+早期 `NovelWriter/1` 缺少 `last_discussion` 和 `turns` 时按空记录加载。一次讨论的后续模型请求复用首个请求的消息，再依次附加前一响应的工具调用以及返回。记录只保存这些新增消息，连接配置和模型内部推理不落盘。
 
 `Usage.prompt`、`completion`、`total` 分别记录接口提供的输入、输出、总量。缺失项为 `null`。实际总量优先取 `total`，否则只在输入、输出齐全时求和。缺少实际总量且有文字回复时按字符估算，估算不计入累计。异常或停止后未拿到的用量无法还原，作品累计不能替代服务商账单。
 
