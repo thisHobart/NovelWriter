@@ -4,7 +4,7 @@ NovelWriter 是一个基于 Python 和 PySide6 的桌面创作工具。主窗顶
 
 ## 快速开始
 
-源码版需要 Python 3.11 和 Git。在仓库根目录打开 PowerShell，首次运行先创建虚拟环境并安装依赖。
+源码版使用 Python 3.11。在仓库根目录打开 PowerShell，首次运行先创建虚拟环境并安装依赖。
 
 ```powershell
 py -3.11 -m venv venv
@@ -23,11 +23,13 @@ py -3.11 -m venv venv
 
 ### 小说创作
 
-在「作品参数」选择作品目录，填写标题、题材、篇幅、主题和基调后保存。依次生成世界设定、故事结构、场景规划和章节正文。可在阶段页编辑设定、查看生成结果和处理待复审章节。重开作品后可按磁盘成果继续。
+1. 点左侧「新建」选择空目录，或用「打开」选择已有作品目录。在「作品参数」手填创作想法，按需修改默认值，点「保存作品」。
+2. 依次进入世界设定、人物设计、故事结构、场景规划。可以直接手写，也可在空白页「查看提示词」并「生成」。核对、修改并保存后，再手动进入下一页。
+3. 在「正文创作」选择章号，一次写一章。后续章会读取对应规划和已保存的前文。已有文字可直接修改。选中文字后，可在右侧「引用选段」与 AI 讨论，由作者自行改稿。
 
-[当前页面操作](docs/novel/interaction.md#3-作品参数) · [作品文件](docs/novel/interfaces.md#3-作品文件) · [质量评估](docs/novel/development.md#3-质量评估)
+保存作品会写入目录中的 `novelwriter.json`，其中包含文本、讨论和实际请求，请按私人稿件保管。打开旧作品不会改动原文件，首次保存会在原目录新增这份文件。
 
-六阶段 MVP 设计中，见[目标与范围](docs/novel/requirements.md#2-目标与范围)和[开发路径](docs/novel/development.md#开发路径)。
+[页面操作](docs/novel/interaction.md) · [作品文件](docs/novel/interfaces.md#3-作品文件) · [验收标准](docs/novel/requirements.md#3-使用场景与验收标准) · [开发与验证](docs/novel/development.md#开发路径)
 
 ### 短视频脚本
 
@@ -54,7 +56,7 @@ py -3.11 -m venv venv
 
 ## 工具与示例
 
-[合并小说稿件](core/utils/combine.py) 将 `story/content/chapters/` 下的章节合成 Markdown。文件名优先采用作品标题，缺少标题时使用 `combined_novel.md`。早期作品见 [NovelWriter-Examples](https://github.com/EdwardAThomson/NovelWriter-Examples)。
+[合并旧版小说稿件](core/utils/combine.py) 只读取旧目录 `story/content/chapters/` 下的 Markdown，无法读取新版 `novelwriter.json` 中的修改。早期作品见 [NovelWriter-Examples](https://github.com/EdwardAThomson/NovelWriter-Examples)。
 
 ## 项目历史
 

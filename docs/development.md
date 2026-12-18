@@ -4,7 +4,7 @@
 
 ## 1. 启动与环境
 
-以下 PowerShell 命令在仓库根目录执行。开发基线为 Python 3.11 和 PySide6。[依赖清单](../requirements.txt)包含 Git 来源的依赖，首次安装需要可用的 Git 和网络。
+以下 PowerShell 命令在仓库根目录执行。开发基线为 Python 3.11 和 PySide6。首次安装时按[依赖清单](../requirements.txt)获取依赖。
 
 ```powershell
 # 仅在还没有项目虚拟环境时创建
@@ -53,11 +53,11 @@ py -3.11 -m venv venv
 | 工作区公共约定 | [feature.py](../core/gui/feature.py)、[公共接口](interfaces.md) |
 | 共用界面和后台任务 | `core/gui/` 中的主题、图标、控件、任务执行器和模型配置窗口，设计见[共用界面](interaction.md#4-共用界面) |
 | 停止信号、文件锁、服务设置与工具 | `core/common/`、`core/utils/` |
-| 小说创作 | [工作区入口](../core/gui/pages/novel/workspace.py)、`core/gui/pages/novel/`、`core/generation/`、`agents/` |
+| 小说创作 | [工作区入口](../core/gui/pages/novel/workspace.py)、`core/gui/pages/novel/`、`core/generation/`，见[小说代码入口](novel/development.md#1-代码入口) |
 | 短视频脚本 | [工作台入口](../core/gui/pages/short_video/workbench.py)、`core/gui/pages/short_video/`、`core/short_video/v2/` |
 | 图片创作 | [工作区入口](../core/gui/pages/image_creation/workspace.py)、`core/image_creation/` 和[专项验证](image_creation/development.md) |
 
-[边界检查](../tests/common/test_feature_boundaries.py)扫描应用、业务和工具脚本的导入。工作区之间禁止互相导入，共用层不能引用业务模块，主窗从登记的入口装载工作区。当前启动完整应用做验收的 `core/evaluation/lore_acceptance_probe.py` 另有明确例外。
+[边界检查](../tests/common/test_feature_boundaries.py)扫描应用、业务和工具脚本的导入。工作区之间禁止互相导入，共用层不能引用业务模块，主窗从登记的入口装载工作区。
 
 **排查边界报错**　先确认检查器把源文件和目标文件分别归到哪一层。未匹配路径目前默认归到小说模块。`tools/asset_prompt_chat_eval/` 和 `tools/shot_chat_eval/` 归入短视频模块。新增模块时要覆盖入口、业务、界面及配套工具，避免漏分或直接跳过整个目录。
 
@@ -72,7 +72,9 @@ py -3.11 -m venv venv
 .\venv\Scripts\python.exe -m pytest tests/short_video -q --tb=short
 .\venv\Scripts\python.exe -m pytest tests/image_creation -q --tb=short
 
-# 全量回归
+# Windows 无屏环境下的全量回归，确保 Qt 能找到系统字体
+$env:QT_QPA_PLATFORM = "offscreen"
+$env:QT_QPA_FONTDIR = "$env:WINDIR\Fonts"
 .\venv\Scripts\python.exe -m pytest tests -q --tb=short
 ```
 
