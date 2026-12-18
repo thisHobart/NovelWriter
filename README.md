@@ -23,9 +23,11 @@ py -3.11 -m venv venv
 
 ### 小说创作
 
-在「作品参数」选择作品目录，填写标题、题材、篇幅、主题和基调后保存。依次生成世界设定、故事结构、场景规划和章节正文，也可从工作流总览运行完整流程。可在阶段页编辑设定、查看生成结果和处理待复审章节。重开作品后可按磁盘成果继续。
+在「作品参数」选择作品目录，填写标题、题材、篇幅、主题和基调后保存。依次生成世界设定、故事结构、场景规划和章节正文。可在阶段页编辑设定、查看生成结果和处理待复审章节。重开作品后可按磁盘成果继续。
 
-[页面操作](docs/novel/interaction.md) · [作品文件](docs/novel/interfaces.md#3-作品文件) · [质量评估](docs/novel/development.md#3-质量评估)
+[当前页面操作](docs/novel/interaction.md#3-作品参数) · [作品文件](docs/novel/interfaces.md#3-作品文件) · [质量评估](docs/novel/development.md#3-质量评估)
+
+六阶段 MVP 设计中，见[目标与范围](docs/novel/requirements.md#2-目标与范围)和[开发路径](docs/novel/development.md#开发路径)。
 
 ### 短视频脚本
 
