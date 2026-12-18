@@ -3,7 +3,22 @@
 本文说明阶段调用、作品参数和作品文件。
 整体结构见[架构设计](architecture.md)，界面行为见[交互设计](interaction.md)，代码入口见[开发文档](development.md)。
 
+## MVP 接口约定
+
+以下为目标行为，具体函数签名和文件格式随实现确认。每阶段的业务输入和输出以[六阶段创作流程](requirements.md#六阶段创作流程)为准。
+
+| 操作 | 输入 | 输出与限制 |
+|---|---|---|
+| 读取材料 | 作品目录、目标阶段、目标章节或场景（适用时） | 已确认材料及来源。缺项返回材料名称和所属阶段，不能用文件数量替代检查 |
+| 生成 | 当前要求、已读取材料、模型选择 | 返回可编辑内容、本次实际提示词、模型信息及可用的用量数据。失败或取消不替换原文 |
+| 保存 | 目标作品与条目、作者确认的文本 | 成功返回保存位置及可能受影响的下游范围。失败保留当前编辑，不联动写入其他阶段 |
+| 与 AI 讨论 | 当前作品、问题、引用选段 | 回复进入讨论区，不能直接替换作者已保存的文本 |
+
+用量按请求区分输入和输出。服务返回值、估算值和未提供须明确标识，缺失值不得当作零。生成记录不包含 API 密钥。
+
 ## 1. 阶段调用
+
+下文保留旧版接口与作品格式，供迁移和兼容验证。旧操作名不构成 MVP 的实现要求。
 
 界面的每个生成按钮都落到 `core/generation/stage_pipeline.py` 的两个入口，二者不依赖 Qt，可以无界面调用：
 
@@ -15,7 +30,7 @@ run_stage_action(step, action, output_dir, model="", parameters=None,
 
 - `parameters` 覆盖磁盘参数中的部分值；传入 `freeze_parameters(...)` 的结果视为完整快照，不再读磁盘。
 - 返回值含 `generated_files`、`parameter_run_directory`（本次运行记录目录）、`parameter_warnings`。
-- 界面通过 `services/step_runner.py` 的 `step_work`、`action_work`、`full_workflow_work` 把它们包装成后台任务。
+- 界面通过 `services/step_runner.py` 的 `step_work`、`action_work` 把它们包装成后台任务。
 
 | step | action | 界面按钮 |
 |---|---|---|
@@ -30,10 +45,10 @@ run_stage_action(step, action, output_dir, model="", parameters=None,
 | `scenes` | 空 / `full` | 规划场景（整阶段） |
 | | `outline` `scenes` | 生成章节大纲 / 规划场景 |
 | `chapters` | `next` `all` `rewrite` | 撰写下一章 / 撰写全部剩余章节 / 重写本章（`chapter_number`） |
-
-世界设定整段生成（`full`、`continue`、带 `continue` 的 `repair`）按 `stage_pipeline._stops_here` 判断要不要停：一份结果只留了草稿，或势力、人物、世界观三项里的一项以 `attempt_limit` / `no_improvement` 结束、仍是 `needs_changes`。停下时那条生成结果写 `remaining`，返回值里 `stopped` 为真；`full_workflow_work` 遇到 `stopped` 或 `status == "draft"` 就不跑后面阶段。
 | | `revise` | 照建议重修（`options.issue_ids` 为勾选条目） |
 | | `waive` | 人工放行（`options.reason` 为放行理由） |
+
+世界设定整段生成（`full`、`continue`、带 `continue` 的 `repair`）按 `stage_pipeline._stops_here` 判断要不要停：一份结果只留了草稿，或势力、人物、世界观三项里的一项以 `attempt_limit` / `no_improvement` 结束、仍是 `needs_changes`。停下时那条生成结果写 `remaining`，返回值里 `stopped` 为真。
 
 阶段状态由 `core/generation/workflow_status.py` 的 `assess_workflow(output_dir)` 给出，每个阶段一个 `StageStatus`：`complete` / `partial` / `blocked` / `empty`，附原因文字和完成数。
 
