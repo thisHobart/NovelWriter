@@ -23,6 +23,7 @@ from core.generation.novel import (
 )
 
 FILENAME = "novelwriter.json"
+LOCKNAME = ".novelwriter.lock"
 FORMAT = "NovelWriter/1"
 
 
@@ -79,6 +80,8 @@ def _load_book(raw: bytes) -> Novel:
                 raise ValueError("章号必须是正整数")
             chapters[int(key)] = _text(value)
         data["chapters"] = chapters
+        if not isinstance(data["conversations"], list):
+            raise ValueError("会话列表格式不正确")
         data["conversations"] = [
             Conversation(_text(s["title"]), _messages(s["messages"], chat=True),
                          _text(s["draft"]), _text(s["quote"]))
@@ -96,6 +99,11 @@ def _load_book(raw: bytes) -> Novel:
 
 def _fingerprint(raw: bytes) -> bytes:
     return hashlib.sha256(raw).digest()
+
+
+def _empty_lock(path: Path) -> bool:
+    return (path.name == LOCKNAME and not path.is_symlink() and path.is_file()
+            and path.stat().st_size == 0)
 
 
 def _replace(path: Path, raw: bytes) -> None:
@@ -122,7 +130,7 @@ class ProjectFile:
     def new(cls, directory: str | Path) -> ProjectFile:
         root = Path(directory).resolve()
         root.mkdir(parents=True, exist_ok=True)
-        if any(root.iterdir()):
+        if any(not _empty_lock(p) for p in root.iterdir()):
             raise ValueError("新作品需要空目录。要继续已有作品，请使用「打开」。")
         return cls(root)
 
@@ -143,9 +151,11 @@ class ProjectFile:
     def save(self, book: Novel) -> None:
         path = self.root / FILENAME
         raw = json.dumps({"format": FORMAT, **asdict(book)}, ensure_ascii=False, indent=2).encode()
-        lock = self.root / ".novelwriter.lock"
+        lock = self.root / LOCKNAME
         if path.is_symlink() or lock.is_symlink():
             raise ValueError("作品文件或锁文件不能是符号链接")
+        if lock.exists() and not _empty_lock(lock):
+            raise ValueError("作品锁文件异常，未覆盖原文件")
         try:
             with project_lock(str(lock), timeout=0):
                 current = _fingerprint(path.read_bytes()) if path.exists() else None

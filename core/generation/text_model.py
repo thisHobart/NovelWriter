@@ -5,7 +5,8 @@ import asyncio
 import math
 from dataclasses import dataclass
 
-from openai import APIConnectionError, APIStatusError, APITimeoutError
+from httpx import InvalidURL
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIError
 
 from core.common import api_providers as api
 from core.common.cancellation import CancelToken
@@ -87,17 +88,24 @@ def complete(config: api.APIConfig, messages: tuple[Message, ...], token: Cancel
             429: "服务限流或配额不足，请检查服务商账户",
         }.get(exc.status_code, "模型服务请求失败")
         raise ValueError(f"{reason}（HTTP {exc.status_code}）") from None
+    except InvalidURL:
+        raise ValueError("模型服务地址无效，请检查连接配置") from None
+    except (OpenAIError, ValueError, TypeError):
+        # SDK 的解析异常可能携带响应原文，不能把它交给界面或任务日志。
+        raise ValueError("模型请求或响应格式异常，请检查服务的对话接口配置") from None
 
     token.raise_if_cancelled()
     choices = getattr(response, "choices", None)
-    first = choices[0] if choices else None
+    first = choices[0] if isinstance(choices, list) and choices else None
     content = getattr(getattr(first, "message", None), "content", None)
     text = content if isinstance(content, str) else ""
     usage = _usage(response)
     estimate = None
     if usage.actual is None and text.strip():
         estimate = _estimate("".join(m.content for m in messages)) + _estimate(text)
+    model = getattr(response, "model", None)
+    reason = getattr(first, "finish_reason", None)
     record = RequestRecord(messages, config.provider, config.model,
-                           getattr(response, "model", "") or "", usage,
-                           getattr(first, "finish_reason", "") or "", estimate)
+                           model if isinstance(model, str) else "", usage,
+                           reason if isinstance(reason, str) else "", estimate)
     return Reply(text, record)

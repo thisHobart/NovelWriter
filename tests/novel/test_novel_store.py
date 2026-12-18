@@ -1,8 +1,10 @@
 """作品保存、并发保护、旧作品只读兼容。"""
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from core.common.locks import project_lock
 from core.generation import novel_store
 from core.generation.novel import Conversation, Message, Novel, RequestRecord, Usage
 from core.generation.novel_store import FILENAME, ProjectFile
@@ -82,10 +84,38 @@ def test_atomic_failure_keeps_old_content_and_allows_saving_again(tmp_path, monk
     assert ProjectFile.open(tmp_path)[1] == book
 
 
+def test_new_allows_empty_stale_lock_but_preserves_an_unrelated_file(tmp_path):
+    lock = tmp_path / novel_store.LOCKNAME
+    lock.touch()
+    project = ProjectFile.new(tmp_path)
+    book = Novel()
+    project.save(book)
+    lock.write_bytes(b"keep")
+    with pytest.raises(ValueError, match="锁文件异常"):
+        project.save(book)
+    assert lock.read_bytes() == b"keep"
+    assert ProjectFile.open(tmp_path)[1] == book
+
+
+def test_concurrent_save_does_not_wait_or_replace_the_project(tmp_path):
+    project = ProjectFile.new(tmp_path)
+    project.save(Novel())
+    before = (tmp_path / FILENAME).read_bytes()
+    book = Novel(chapters={1: "手动改稿"})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with project_lock(str(project.root / novel_store.LOCKNAME), timeout=0):
+            future = pool.submit(project.save, book)
+            with pytest.raises(ValueError, match="正在被其他窗口保存"):
+                future.result(timeout=3)
+        assert (tmp_path / FILENAME).read_bytes() == before
+    project.save(book)
+    assert ProjectFile.open(tmp_path)[1] == book
+
+
 @pytest.mark.parametrize("change", [
     {"format": "future"}, {"chapters": {"-2": "文"}}, {"texts": {}}, {"provider": "unknown"},
     {"conversations": [{"title": "缺字段"}]}, {"unknown_field": "不可丢失"},
-    {"total_tokens": -1}, {"last_request": "unknown"},
+    {"total_tokens": -1}, {"last_request": "unknown"}, {"conversations": {}}, {"conversations": ""},
 ])
 def test_invalid_project_never_falls_back_to_legacy_or_overwrites(tmp_path, change):
     ProjectFile.new(tmp_path).save(Novel())

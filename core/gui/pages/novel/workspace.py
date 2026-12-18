@@ -208,12 +208,10 @@ class NovelWorkspace(QWidget):
             self.open_project(directory)
 
     def new_project(self, directory: str | Path) -> bool:
-        if self.busy:
+        if self.busy or not self._confirm_leave():
             return False
         try:
             project = ProjectFile.new(directory)
-            if not self._confirm_leave():
-                return False
             book = Novel(provider=self.selected_model())
             project.save(book)
         except (OSError, ValueError) as exc:
@@ -363,7 +361,7 @@ class NovelWorkspace(QWidget):
         number = self.chapter_page.chapter.value()
         key = target_key(self.stage, number)
         label = f"第 {number} 章" if self.stage == "chapters" else STAGES[self.stage]
-        self._request(key, f"正在生成{label}", messages, page.editor.setPlainText)
+        self._request(key, label, messages, page.editor.setPlainText)
 
     def _quote(self) -> None:
         origin = STAGES[self.stage]
@@ -395,7 +393,7 @@ class NovelWorkspace(QWidget):
         except ValueError as exc:
             self._error("无法发送", str(exc))
             return
-        self._request("chat", "AI 正在回复", messages,
+        self._request("chat", "讨论", messages,
                       lambda text: self.revision_panel.accept_reply(messages[-1], text))
 
     def _request(self, key: str, label: str, messages: tuple[Message, ...],
@@ -407,7 +405,8 @@ class NovelWorkspace(QWidget):
             return
         token = CancelToken()
         self.problem.hide()
-        self.status.set_busy(label, self._location())
+        action = "AI 正在回复" if key == "chat" else f"正在生成{label}"
+        self.status.set_busy(action, self._location())
         self.status.set_right(self.book.usage_label())
 
         def cancelled() -> None:
@@ -421,9 +420,9 @@ class NovelWorkspace(QWidget):
             if reply.text.strip():
                 accept(reply.text)
             if reply.notice:
-                self._error("请检查模型回复", reply.notice, finished=True)
+                self._error("请检查模型回复", f"{label} · {reply.notice}", finished=True)
             else:
-                text = "讨论已回复" if key == "chat" else "生成结果已放入编辑区"
+                text = "讨论已回复" if key == "chat" else f"{label}已生成"
                 self.status.set_done(text + " · 未保存", self._location())
                 self.status.set_right(self.book.usage_label())
 

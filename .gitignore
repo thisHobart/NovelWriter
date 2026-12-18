@@ -8,6 +8,11 @@ __pycache__/
 llm_settings.json
 .llm_settings-*.tmp
 
+# Local works contain the author's drafts, prompts and conversations
+novelwriter.json
+.novelwriter.lock
+.novel-*.tmp
+
 # Virtual environments
 venv/
 .venv/

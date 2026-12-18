@@ -290,6 +290,7 @@ def test_switch_close_open_save_and_discard_preserve_the_right_project(workspace
     w.host.navigation.setCurrentIndex(2)
     assert w.host.current is w and w.dirty
     assert not w.open_project(root) and not w.new_project(tmp_path / "空作品")
+    assert not (tmp_path / "空作品").exists()
     close = QCloseEvent()
     w.host.closeEvent(close)
     assert not close.isAccepted()
@@ -366,3 +367,26 @@ def test_open_old_work_and_edit_only_new_file(workspace, tmp_path):
     w.save_button.click()
     assert old.read_text(encoding="utf8") == text
     assert w.open_project(path) and w.parameters_page.idea_edit.toPlainText() == "儿时的事"
+
+
+def test_changing_pages_while_waiting_keeps_the_original_target(workspace, tmp_path, server):
+    w = workspace
+    root = tmp_path / ("长路径作品" * 12)
+    begin(w, root)
+    for stage in MATERIALS:
+        w.pages[stage].editor.setPlainText("手填的上游材料")
+    w.chapter_page.editor.setPlainText("第一章")
+    w.save_button.click()
+    w.rail.rows["chapters"].click()
+    w.chapter_page.chapter.setValue(2)
+    w.generate_button.click()
+    assert w.busy and not w.chapter_page.chapter.isEnabled()
+    w.rail.rows["characters"].click()
+    assert w.stage == "characters" and w.pages["characters"].editor.isReadOnly()
+    wait(w)
+    assert len(server) == 1 and w.stage == "characters"
+    assert w.book.chapters[1] == "第一章" and w.book.chapters[2].startswith("第 1 次回应")
+    assert w.book.texts["characters"] == "手填的上游材料"
+    assert "第 2 章" in w.status._state._text.text() and w.dirty
+    assert str(root.resolve()) in w.status._context.toolTip()
+    assert w.chapter_page.chapter.isEnabled() and not w.pages["characters"].editor.isReadOnly()

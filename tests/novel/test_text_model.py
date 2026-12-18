@@ -117,6 +117,34 @@ def test_error_never_retries_or_exposes_key(monkeypatch, status):
     assert len(calls) == 1
 
 
+def test_unexpected_model_response_fields_do_not_damage_a_saved_work(monkeypatch, tmp_path):
+    from core.generation.novel_store import ProjectFile
+
+    def respond(_):
+        data = answer("正文").json()
+        data["model"] = {"details": "格式错误"}
+        data["choices"][0]["finish_reason"] = ["stop"]
+        return httpx.Response(200, json=data)
+
+    mock_service(monkeypatch, respond)
+    reply = complete(CONFIG, PROMPT, CancelToken())
+    assert reply.text == "正文" and not reply.request.returned_model and not reply.request.finish_reason
+    book = Novel()
+    book.record("world", reply.request)
+    ProjectFile.new(tmp_path).save(book)
+    assert ProjectFile.open(tmp_path)[1] == book
+
+
+def test_sdk_parse_error_never_exposes_raw_response(monkeypatch):
+    async def broken(*args):
+        raise ValueError(f"malformed response containing {CONFIG.api_key}")
+
+    monkeypatch.setattr("core.generation.text_model._send", broken)
+    with pytest.raises(ValueError, match="格式异常") as info:
+        complete(CONFIG, PROMPT, CancelToken())
+    assert CONFIG.api_key not in str(info.value)
+
+
 def test_cancel_before_network_and_during_wait(monkeypatch):
     entered, cancelled = Event(), Event()
 
