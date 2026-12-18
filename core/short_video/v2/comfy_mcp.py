@@ -13,6 +13,8 @@ from mcp import Client
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from core.common.comfy import ComfyAPI
+
 from .contracts import JsonObject
 from .media_repository import VIDEO_FILE_SUFFIXES, MediaRepository
 from .models import require
@@ -39,6 +41,7 @@ class ComfyMCPClient:
             transport=self.transport,
         ) as http:
             self.http = http
+            self.api = ComfyAPI(http)
             server = self.create_server()
             async with AsyncExitStack() as resources:
                 self.session = await resources.enter_async_context(Client(server))
@@ -75,11 +78,7 @@ class ComfyMCPClient:
         return result.structured_content
 
     async def request_json(self, method: str, path: str, **kwargs: Any) -> JsonObject:
-        response = await self.http.request(method, path, **kwargs)
-        response.raise_for_status()
-        result = response.json()
-        require(isinstance(result, dict), "INVALID_OUTPUT", f"ComfyUI {path} 未返回 JSON 对象")
-        return result
+        return await self.api.request(method, path, **kwargs)
 
     def create_server(self) -> MCPServer:
         server = MCPServer("NovelWriter ComfyUI", log_level="ERROR")
@@ -88,12 +87,7 @@ class ComfyMCPClient:
         async def comfy_status() -> JsonObject:
             """Read server information and node definitions without generating media."""
 
-            async def read() -> JsonObject:
-                system = await self.request_json("GET", "/system_stats")
-                nodes = await self.request_json("GET", "/object_info")
-                return {"system": system["system"], "nodes": nodes}
-
-            return await self.invoke(read)
+            return await self.invoke(self.api.status)
 
         @server.tool()
         async def comfy_upload_image(image_id: str) -> JsonObject:
@@ -150,51 +144,19 @@ class ComfyMCPClient:
         @server.tool()
         async def comfy_submit_workflow(workflow: JsonObject, request_id: str) -> JsonObject:
             """Submit exactly once; retain a client tag for reconciling lost responses."""
-            return await self.invoke(
-                lambda: self.request_json(
-                    "POST",
-                    "/prompt",
-                    json={
-                        "prompt": workflow,
-                        "client_id": request_id,
-                        "extra_data": {"novelwriter_request_id": request_id},
-                    },
-                )
-            )
+            return await self.invoke(lambda: self.api.submit(workflow, request_id))
 
         @server.tool()
         async def comfy_get_job(remote_job_id: str) -> JsonObject:
             """Read the history and queue of one previously submitted workflow."""
 
-            async def read() -> JsonObject:
-                history = await self.request_json("GET", f"/history/{remote_job_id}")
-                if remote_job_id in history:
-                    return {"history": history[remote_job_id], "state": "finished"}
-                queue = await self.request_json("GET", "/queue")
-                for key, state in [("queue_running", "running"), ("queue_pending", "queued")]:
-                    for item in queue[key]:
-                        if item[1] == remote_job_id:
-                            return {"state": state}
-                return {"state": "unknown"}
-
-            return await self.invoke(read)
+            return await self.invoke(lambda: self.api.job(remote_job_id))
 
         @server.tool()
         async def comfy_find_request(request_id: str) -> JsonObject:
             """Find an accepted request after the submission response was lost."""
 
-            async def find() -> JsonObject:
-                queue = await self.request_json("GET", "/queue")
-                history = await self.request_json("GET", "/history")
-                prompts = queue["queue_running"] + queue["queue_pending"]
-                for item in history.values():
-                    prompts.append(item["prompt"])
-                for prompt in prompts:
-                    if prompt[3].get("novelwriter_request_id") == request_id:
-                        return {"remote_job_id": prompt[1]}
-                return {"remote_job_id": None}
-
-            return await self.invoke(find)
+            return await self.invoke(lambda: self.api.find(request_id))
 
         @server.tool()
         async def comfy_download_video(job_id: str, output: JsonObject, index: int) -> JsonObject:
