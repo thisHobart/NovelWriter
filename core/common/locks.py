@@ -10,7 +10,6 @@ from typing import Optional
 
 from filelock import FileLock, Timeout
 
-
 #: 锁内做的都是本地文件读写，正常情况远低于一秒。这个值只用来把「陈旧锁」和
 #: 「真冲突」区分出来：超过它就不是在等一次正常提交，而是出了别的问题。
 DEFAULT_LOCK_TIMEOUT = 120.0
