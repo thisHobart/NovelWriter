@@ -408,7 +408,14 @@ class NovelWorkspace(QWidget):
         if not text.strip():
             self._error("未选中文字", "请先在当前页面选中想讨论的文字")
             return
-        self.revision_panel.attach(self._discussion_target().label + "\n" + text)
+        source = self._discussion_target()
+        if self.stage == "chapters":
+            cursor = self.chapter_page.editor.textCursor()
+            document = cursor.document()
+            first = document.findBlock(cursor.selectionStart()).blockNumber() + 1
+            last = document.findBlock(cursor.selectionEnd() - 1).blockNumber() + 1
+            source = DiscussionSource(source.stage, source.chapter, first, last, source.unsaved)
+        self.revision_panel.attach(source.label + "\n" + text, source)
 
     def _discussion_target(self) -> DiscussionSource:
         if self.stage == "chapters":
@@ -502,7 +509,7 @@ class NovelWorkspace(QWidget):
                 return "请求失败", result.error
             if complete:
                 turn = DiscussionTurn(message_index, context.snapshot.stage, context.snapshot.chapter,
-                                      context.quote, result.sources)
+                                      context.quote, result.sources, context.quote_source)
                 panel.accept_reply(context.question, result.text, turn)
             reads = sum(call.executed for reply in result.trace.rounds for call in reply.calls)
             panel.set_progress(f"已查阅 {reads} 次" if reads else "")

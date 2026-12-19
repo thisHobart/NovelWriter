@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
 from dataclasses import asdict, dataclass
+from operator import itemgetter
 
 from core.common.cancellation import CancelToken
 from core.generation.discussion_context import DiscussionSnapshot
@@ -15,8 +17,8 @@ MATERIAL = {"type": "string", "enum": list(MATERIAL_KEYS)}
 POSITIVE = {"type": "integer", "minimum": 1}
 CHAPTER = {**POSITIVE, "description": "正整数章号；用于正文时必填"}
 QUERY = {"type": "string", "minLength": 1, "description": "连续原文关键词，可含换行，忽略大小写"}
-OFFSET = {"type": "integer", "minimum": 0, "description": "跳过前多少个命中，默认 0"}
-LIMIT = {"type": "integer", "minimum": 1, "maximum": 100, "description": "每页命中数，默认 20"}
+OFFSET = {"type": "integer", "minimum": 0, "description": "跳过前多少个去重段落，默认 0"}
+LIMIT = {"type": "integer", "minimum": 1, "maximum": 100, "description": "每页段落数，默认 20"}
 
 TOOLS = {
     "get_work_overview": ("查看当前作品目录、材料规模及未保存状态。", {}, ()),
@@ -27,7 +29,7 @@ TOOLS = {
     "read_chapter_plan": ("读取指定章的大纲、场景和相关公共说明，返回场景规划原文位置。",
                           {"chapter": CHAPTER}, ("chapter",)),
     "search_work": (
-        "在材料和所有章节全文中按字面查找关键词，返回命中和行号。可筛选阶段或某章正文，"
+        "在材料和所有章节全文中按字面查找关键词，返回去重后的完整段落和行号。可筛选阶段或某章正文，"
         "有 next_offset 时可继续查找，也可用 read_passage 读上下文。",
         {"query": QUERY, "stage": STAGE, "chapter": CHAPTER, "offset": OFFSET, "limit": LIMIT}, ("query",),
     ),
@@ -122,15 +124,24 @@ def _search(snapshot: DiscussionSnapshot, args: dict, token: CancelToken) -> Too
         token.raise_if_cancelled()
         if (stage is not None and doc.stage != stage) or (chapter is not None and doc.chapter != chapter):
             continue
+        spans = doc.paragraphs()
+        previous = None
         for match in pattern.finditer(doc.text):
             token.raise_if_cancelled()
+            first = bisect_right(spans, match.start(), key=itemgetter(0)) - 1
+            last = bisect_right(spans, match.end() - 1, key=itemgetter(0)) - 1
+            start = spans[first][0] if first >= 0 else match.start()
+            end = max(match.end(), spans[last][1]) if last >= 0 else match.end()
+            if (start, end) == previous:
+                continue
+            previous = start, end
             if skipped < offset:
                 skipped += 1
                 continue
             if len(matches) == limit:
                 return ToolResult({"matches": matches, "next_offset": offset + limit}, tuple(sources))
-            source = doc.source(*match.span())
-            matches.append({"source": _source(source), "text": match[0]})
+            source = doc.source(start, end)
+            matches.append({"source": _source(source), "text": doc.text[start:end].rstrip("\r\n")})
             sources.append(source)
     return ToolResult({"matches": matches, "next_offset": None}, tuple(sources))
 

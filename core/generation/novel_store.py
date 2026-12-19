@@ -115,6 +115,11 @@ def _source(data: dict) -> DiscussionSource:
     return source
 
 
+def _quote_source(data: dict) -> DiscussionSource | None:
+    value = data.get("quote_source")
+    return _source(value) if value is not None else None
+
+
 def _conversation(data: dict) -> Conversation:
     messages = _messages(data["messages"], chat=True)
     turns = []
@@ -131,8 +136,9 @@ def _conversation(data: dict) -> Conversation:
         elif chapter is not None:
             raise ValueError("讨论对象的章号无效")
         sources = tuple(_source(source) for source in _list(turn["sources"]))
-        turns.append(DiscussionTurn(index, stage, chapter, _text(turn["quote"]), sources))
-    return Conversation(_text(data["title"]), messages, _text(data["draft"]), _text(data["quote"]), turns)
+        turns.append(DiscussionTurn(index, stage, chapter, _text(turn["quote"]), sources, _quote_source(turn)))
+    return Conversation(_text(data["title"]), messages, _text(data["draft"]), _text(data["quote"]),
+                        turns, _quote_source(data))
 
 
 def _tool_call(data: dict) -> ToolExchange:

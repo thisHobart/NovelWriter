@@ -26,7 +26,7 @@
 | `chapter_plan(text, chapter)` | 识别行首「第 1 章 标题」、相应 Markdown 标题及旧稿的「【第 1 章场景】」。保留公共说明和同章大纲、场景。存在明确分章却找不到目标时提示补齐。没有可识别章号时原样使用整份规划 |
 | `generated_chapter_text(text)` | 仅在新正文回复进入编辑区时，去除整篇外层的常见代码围栏、行首标题井号和成对的加粗星号。保留自然段与缩进。旧稿、作者编辑和讨论均不经过此处理 |
 | `DiscussionSnapshot.copy(book, saved, stage, chapter)` | 从编辑缓冲复制不可变的作品资料，按已保存内容标记未保存位置。章节和材料行号按原文计算 |
-| `build_context(snapshot, session, allow_tools=...)` | 构建系统规则、作品参数、材料目录、当前页面、当前会话、明确选段和问题。正文页补充本章规划，允许缺项。预览可留空问题 |
+| `build_context(snapshot, session, allow_tools=...)` | 构建系统规则、作品参数、讨论对象、标题目录、历史问答和本轮引用与问题。开启查阅时由工具按需读取原文。关闭查阅时附带当前页，正文页另含本章规划。允许缺项与空问题预览 |
 | `discuss(config, context, token, progress)` | 调用对话模型，按开关发送工具定义。返回最终回复、来源、逐次用量和请求记录。工具关闭时仅发一次文字请求 |
 | `display_messages(messages)` | 加上角色标识供只读展示。角色标识与窗口中的模型、用量信息不进入正文提示词 |
 | `complete(config, messages, token)` | 工作线程执行一次对话请求，返回 `Reply(text, request)`。`notice` 提示空文、过滤或达到服务端长度上限。停止时抛出 `GenerationCancelled` |
@@ -46,7 +46,7 @@
 | `read_material` | `stage` 为参数或四个材料阶段。返回全文和来源 |
 | `read_chapter` | `chapter` 为正整数。返回该章正文全文和来源 |
 | `read_chapter_plan` | `chapter` 为正整数。按 `chapter_plan()` 的分章规则返回原文片段和各自位置 |
-| `search_work` | `query` 为关键词，可选 `stage`、`chapter`、`offset` 和 `limit`。按字面搜索全文，返回原文命中、位置和下一页偏移 |
+| `search_work` | `query` 为关键词，可选 `stage`、`chapter`、`offset` 和 `limit`。按字面匹配，返回完整段落和行号。同段多次命中合并，分页按去重后的段落计数。正文按自然换行分段，Markdown 按空行、标题和列表项分段 |
 | `read_passage` | `stage`、`first_line`、`last_line`。正文另需 `chapter`。返回原文闭区间片段，扩大行号即可读取上下文 |
 
 工具参数使用 JSON 对象。阶段必须匹配作品阶段标识，行号和章号从 1 开始。工具调用由 `assistant.tool_calls` 发起，结果用 `role=tool` 和对应 `tool_call_id` 返回。一次响应最多接受 12 个调用，一轮讨论最多执行 8 轮工具调用。重复调用反馈已查询，整批重复时结束。请求在失败后停止，可由作者修改问题或关闭工具后重发。
@@ -78,7 +78,7 @@
 | `parameters`、`provider` | 上表六个字段及服务商标识，服务商为 `hosted-llm`、`deepseek` 或 `qwen` |
 | `texts` | 四个阶段键对应的完整文本 |
 | `chapters` | 章号到正文的映射。JSON 键是正整数的十进制字符串，载入后转为整数 |
-| `conversations` | 会话列表，每项保存 `title`、`messages`、`draft`、`quote` 和 `turns`。轮次记录对应用户消息位置、阶段、章号、明确引用和来源。会话消息角色只允许 `user` 和 `assistant` |
+| `conversations` | 会话列表，每项保存 `title`、`messages`、`draft`、`quote` 和 `turns`。会话和轮次可带 `quote_source`，记录引用阶段、章号、原文行号及未保存标识。旧记录缺少该字段时仍可读取。会话消息角色只允许 `user` 和 `assistant` |
 | `requests` | 四份材料和每个 `chapter:N` 的最近生成记录。兼容旧版的 `chat` 记录 |
 | `last_discussion` | 最近一次完整讨论。记录首个请求的消息、工具定义、服务选项、模型及各次响应、调用参数、工具结果和用量 |
 | `last_request` | 最近一次请求的键。完整讨论使用 `discussion`。还没有记录时为空字符串 |

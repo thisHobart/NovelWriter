@@ -68,6 +68,7 @@ class DiscussionTurn:
     chapter: int | None
     quote: str
     sources: tuple[DiscussionSource, ...] = ()
+    quote_source: DiscussionSource | None = None
 
 
 @dataclass
@@ -77,6 +78,7 @@ class Conversation:
     draft: str = ""
     quote: str = ""
     turns: list[DiscussionTurn] = field(default_factory=list)
+    quote_source: DiscussionSource | None = None
 
 
 @dataclass(frozen=True)

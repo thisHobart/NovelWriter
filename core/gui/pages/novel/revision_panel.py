@@ -62,8 +62,9 @@ class RevisionPanel(QWidget):
         self.target = _label("", "Secondary")
         layout.addWidget(self.target)
         self.allow_tools = QCheckBox("允许 AI 查阅当前作品")
-        self.allow_tools.setToolTip("开启后，模型可按需请求当前作品的其他材料和章节。"
-                                    "发送时会提交当前页面、作品参数、材料目录和本会话。")
+        self.allow_tools.setToolTip("每轮附带作品参数、标题目录、会话和引用。\n"
+                                    "开启后附带选段前后文，AI 可按需查阅全书。\n"
+                                    "关闭后附带当前页，正文页另含本章规划。")
         layout.addWidget(self.allow_tools)
 
         self.scroll = VScrollArea()
@@ -143,8 +144,9 @@ class RevisionPanel(QWidget):
         self._buttons()
         self.changed.emit()
 
-    def attach(self, text: str) -> None:
+    def attach(self, text: str, source: DiscussionSource | None = None) -> None:
         self.session.quote = text
+        self.session.quote_source = source
         self._show_quote()
         self.changed.emit()
         self.input.setFocus()
@@ -162,6 +164,7 @@ class RevisionPanel(QWidget):
         self.session.turns.append(turn)
         self.session.messages.extend([Message("user", question), Message("assistant", answer)])
         self.session.draft = self.session.quote = ""
+        self.session.quote_source = None
         self._render()
         self.changed.emit()
 

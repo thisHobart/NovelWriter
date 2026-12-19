@@ -255,12 +255,14 @@ def test_discussion_preview_without_a_question(workspace, server):
     assert not panel.send.isEnabled() and not server
 
 
-def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path):
+@pytest.mark.parametrize("allow_tools", [False, True])
+def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path, allow_tools):
     w = workspace
     root = tmp_path / "讨论"
     begin(w, root)
     w.rail.rows["chapters"].click()
     panel = w.revision_panel
+    panel.allow_tools.setChecked(allow_tools)
     editor = w.chapter_page.editor
     editor.setPlainText("🍃留下这行。\n他没上船。\n雨停了。")
     text = editor.toPlainText()
@@ -277,21 +279,30 @@ def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path):
     panel.send.click()
     wait(w)
     assert len(server) == 1 and before.startswith(display_messages(w.book.last_discussion.messages))
-    assert "tools" not in server[0]
+    assert ("tools" in server[0]) == allow_tools
     assert "他没上船。\n雨停了。" in server[0]["messages"][-1]["content"]
     assert "留下这行" in str(server) and "最后一班" in str(server) and "未保存" in str(server)
+    assert server[0]["messages"][-1]["content"].count("他没上船。") == 1
+    assert "第 1 章正文 · 第 2–3 行" in before
     assert not panel.input.toPlainText() and not panel.session.quote
     recorded, usage = preview(panel.trace_button)
     assert "这句话怎么理解？" in recorded and "第 1 次回应" in recorded and "合计 20" in usage
     assert "【作者的问题】" not in preview(panel.preview)[0]
     w.rail.rows["world"].click()
     panel.input.setPlainText("接下来呢？")
+    panel.attach("第二次选段")
+    assert "第二次选段" in preview(panel.preview)[0]
+    panel.remove.click()
+    followup, _ = preview(panel.preview)
+    assert "上轮引用原文" in followup and "雨停了" in followup
+    assert all(x not in followup for x in ("第二次选段", "留下这行"))
     panel.send.click()
     wait(w)
     assert [m["role"] for m in server[1]["messages"]] == ["system", "user", "assistant", "user"]
     assert "第 1 次回应" in server[1]["messages"][2]["content"]
-    assert "雨停了" in server[1]["messages"][1]["content"]
-    assert "留下这行" not in str(server[1])
+    assert "这句话怎么理解？" in server[1]["messages"][1]["content"]
+    assert "第 1 章正文 · 第 2–3 行" in server[1]["messages"][1]["content"]
+    assert all(x not in str(server[1]) for x in ("第二次选段", "留下这行"))
     assert editor.toPlainText() == text and w.book.chapters[1] == text
     panel.new_button.click()
     panel.input.setPlainText("单独一段讨论")
@@ -307,6 +318,7 @@ def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path):
     panel.history.setCurrentIndex(1)
     assert len(panel.session.messages) == 4 and panel.session.messages[0].content == "这句话怎么理解？"
     assert "雨停了" in panel.session.turns[0].quote
+    assert panel.session.turns[0].quote_source.first_line == 2
     assert "单独一段讨论" in preview(panel.trace_button)[0]
     assert w.book.chapters == {1: text}
 
@@ -317,6 +329,7 @@ def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(work
     w = workspace
     begin(w, tmp_path / "主动查阅")
     w._set_material("world", "只有渡口能退票。")
+    w._set_material("scenes", "## 第 1 章 过河\n沈宁退旧票。")
     w.rail.rows["chapters"].click()
     w.chapter_page.editor.setPlainText("退票\n渡口有风。")
     panel = w.revision_panel
@@ -328,22 +341,31 @@ def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(work
         calls.append(list(messages))
         assert len(tools) == 6
         if len(calls) == 1:
-            tool = SimpleNamespace(type="function", id="world-1", function=SimpleNamespace(
+            world = SimpleNamespace(type="function", id="world-1", function=SimpleNamespace(
                 name="read_material", arguments='{"stage":"world"}'))
+            chapter = SimpleNamespace(type="function", id="chapter-1", function=SimpleNamespace(
+                name="read_chapter", arguments='{"chapter":1}'))
             return SimpleNamespace(choices=[SimpleNamespace(finish_reason="tool_calls", message=SimpleNamespace(
-                content=None, tool_calls=[tool]))])
-        assert "只有渡口能退票" in messages[-1]["content"]
+                content=None, tool_calls=[world, chapter]))])
+        assert "只有渡口能退票" in messages[-2]["content"]
+        assert "渡口有风" in messages[-1]["content"]
         return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(
             content="可以。见世界设定第 1 行。"))])
 
     monkeypatch.setattr(text_model, "request_chat", respond)
+    before, _ = preview(panel.preview)
+    unsent = ("只有渡口能退票", "渡口有风", "沈宁退旧票")
+    assert "最后一班" in before and "第 1 章 过河" in before
+    assert all(x not in before for x in unsent)
+    assert "当前讨论对象】第 1 章正文（未保存）" in before
     panel.send.click()
     w.chapter_page.chapter.setValue(2)
     w.chapter_page.editor.setPlainText("下一章在码头。")
     wait(w)
     assert len(calls) == 2 and "下一章" not in str(calls)
+    assert all(x not in str(calls[0]) for x in unsent)
     assert panel.session.turns[0].chapter == 1 and "第 2 章" in panel.target.text()
-    assert panel.progress.text() == "已查阅 1 次"
+    assert panel.progress.text() == "已查阅 2 次"
     source_button = next(button for button in panel.findChildren(QPushButton) if button.text().startswith("来源"))
     sources, _ = preview(source_button)
     assert "第 1 章正文 · 第 1–2 行（未保存）" in sources
