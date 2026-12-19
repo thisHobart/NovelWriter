@@ -4,6 +4,7 @@ import pytest
 from core.generation.novel import MATERIALS, STAGES, Novel
 from core.generation.writing import (
     build_messages,
+    chapter_plan,
     display_messages,
     generated_chapter_text,
 )
@@ -82,6 +83,18 @@ def test_selected_chapter_uses_its_outline_and_scenes_without_later_scenes(book)
     assert not any(x in actual for x in ("上一章内容", "上一章场景", "未来大纲", "未来场景"))
     with pytest.raises(ValueError, match="场景规划.*第 4 章"):
         build_messages(book, "chapters", 4)
+
+
+def test_mixed_outline_and_scene_groups_keep_public_notes_for_selected_chapter():
+    text = (
+        "全书说明：不写回忆。\n## 第 1 章 旧票\n第 1 章事件。\n【第 1 章场景】\n核对旧票。\n"
+        "## 第 2 章 潮痕\n第 2 章事件。\n【第 2 章场景】\n确认潮汐。\n"
+        "## 第 3 章 离岸\n第 3 章后续。\n【第 3 章场景】\n独自离岸。"
+    )
+    actual = chapter_plan(text, 2)
+    assert "全书说明：不写回忆。" in actual
+    assert all(value in actual for value in ("第 2 章 潮痕", "第 2 章事件。", "确认潮汐。"))
+    assert all(value not in actual for value in ("旧票", "第 1 章事件。", "离岸", "第 3 章后续。"))
 
 
 def test_freeform_plan_is_preserved(book):

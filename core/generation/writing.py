@@ -60,6 +60,7 @@ CHAPTER_HEADING = re.compile(
     r"(?=[ \t：:、.·｜|\-*】\r\n]|场景】|$)"
 )
 PLAN_GROUP = re.compile(r"(?m)(?=^【(?:章节大纲 · [^】\n]+|第 [0-9]+ 章场景)】)")
+SCENE_GROUP = re.compile(r"(?m)^【第 [0-9]+ 章场景】")
 
 
 def chapter_plan(text: str, chapter: int) -> str:
@@ -71,6 +72,9 @@ def chapter_plan_ranges(text: str, chapter: int) -> tuple[tuple[int, int], ...]:
     """与生成共用分章规则，并保留各段在场景规划原文中的位置。"""
     sections: list[tuple[int, int]] = []
     found = structured = False
+    headings_in_text = list(CHAPTER_HEADING.finditer(text))
+    public_end = headings_in_text[0].start() if headings_in_text else 0
+    public = (0, public_end) if public_end and not PLAN_GROUP.search(text[:public_end]) else None
     boundaries = [0, *(match.start() for match in PLAN_GROUP.finditer(text)), len(text)]
     for start, end in zip(boundaries, boundaries[1:]):
         group = text[start:end]
@@ -85,8 +89,13 @@ def chapter_plan_ranges(text: str, chapter: int) -> tuple[tuple[int, int], ...]:
         if not selected:
             continue
         found = True
+        if (public is not None and public not in sections
+                and any(SCENE_GROUP.search(group[:headings[i].start()]) for i in selected)):
+            sections.append(public)
         if headings[0].start():
-            sections.append((start, start + headings[0].start()))
+            prefix = text[start:start + headings[0].start()]
+            if not SCENE_GROUP.search(prefix):
+                sections.append((start, start + headings[0].start()))
         for i in selected:
             stop = headings[i + 1].start() if i + 1 < len(headings) else len(group)
             sections.append((start + headings[i].start(), start + stop))
