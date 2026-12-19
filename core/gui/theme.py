@@ -95,6 +95,7 @@ QPlainTextEdit#NovelChatInput:focus, QPlainTextEdit#NovelIdea:focus,
 QSpinBox#NovelChapter:focus {{ border-color: {ACCENT}; }}
 QWidget#RevisionPanel {{ background: {CANVAS}; border-left: 1px solid {LINE}; }}
 QWidget#DiscussionHistory {{ background: {CANVAS}; }}
+QPushButton#NovelMode:checked {{ background: {ACCENT_TINT}; color: {ACCENT}; border-color: {ACCENT}; }}
 QTextEdit#NovelReply {{ background: {CANVAS}; border: none; }}
 QTextEdit#NovelUserMessage {{ background: {ACCENT_TINT}; border: none; border-radius: 5px; padding: 8px; }}
 QLabel#NovelQuote, QTextEdit#NovelQuote {{ background: {SURFACE}; border: none; border-left: 2px solid {ACCENT}; padding: 7px; }}

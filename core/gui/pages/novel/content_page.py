@@ -3,15 +3,19 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QImage, QTextBlockFormat, QTextCursor, QTextDocument, QTextOption
+from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
+from PySide6.QtGui import (
+    QFont, QImage, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextOption,
+)
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QSpinBox,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -20,7 +24,7 @@ from PySide6.QtWidgets import (
 from core.generation.novel import Message
 from core.generation.writing import display_messages
 from core.gui import theme
-from core.gui.widgets import body_label
+from core.gui.widgets import body_label, secondary_button
 
 
 def _preview_markdown(source: str) -> str:
@@ -74,6 +78,19 @@ class MaterialPreview(QTextEdit):
         cursor.beginEditBlock()
         block = document.begin()
         while block.isValid():
+            cursor.setPosition(block.position())
+            # Qt 在引用块紧接表格时会给左上角表头插入空段并丢失粗体。
+            if not block.text() and block.previous().blockFormat().intProperty(QTextFormat.BlockQuoteLevel):
+                table = cursor.currentTable()
+                if (table is not None and cursor.position() == table.firstPosition()
+                        and block.next().position() < table.cellAt(0, 0).lastCursorPosition().position()):
+                    cursor.deleteChar()
+                    cursor.select(QTextCursor.BlockUnderCursor)
+                    bold = QTextCharFormat()
+                    bold.setFontWeight(QFont.Bold)
+                    cursor.mergeCharFormat(bold)
+                    cursor.clearSelection()
+                    block = cursor.block()
             fmt = block.blockFormat()
             fmt.setLineHeight(145, QTextBlockFormat.ProportionalHeight.value)
             if fmt.headingLevel() and block != document.begin():
@@ -87,8 +104,11 @@ class MaterialPreview(QTextEdit):
 
 
 class ContentPage(QWidget):
+    material_changed = Signal(str, str)
+
     def __init__(self, stage: str, title: str) -> None:
         super().__init__()
+        self.stage = stage
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
@@ -113,13 +133,61 @@ class ContentPage(QWidget):
             self.editor.setTabChangesFocus(True)
             self.editor.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
             self.editor.setPlaceholderText("在这里写本章正文，或根据场景规划和已保存的前文生成这一章。")
-        else:
-            self.editor = MaterialPreview(title)
-            self.editor.setPlaceholderText(f"点击「生成」创建{title}。")
-        layout.addWidget(self.editor, 1)
+            layout.addWidget(self.editor, 1)
+            return
+
+        modes = QButtonGroup(self)
+        line = QHBoxLayout()
+        line.setSpacing(4)
+        self.preview_button = secondary_button("预览")
+        self.edit_button = secondary_button("编辑")
+        for button in (self.preview_button, self.edit_button):
+            button.setObjectName("NovelMode")
+            button.setCheckable(True)
+            modes.addButton(button)
+            line.addWidget(button)
+        line.addStretch()
+        layout.addLayout(line)
+        self.views = QStackedWidget()
+        self.editor = MaterialPreview(title)
+        self.editor.setPlaceholderText(f"点击「编辑」手写{title}，或点击「生成」。")
+        self.source = QPlainTextEdit()
+        self.source.setObjectName("NovelMaterial")
+        self.source.setAccessibleName(title + " Markdown 原文")
+        self.source.setPlaceholderText(f"在这里编辑{title}，支持 Markdown。")
+        self.source.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.views.addWidget(self.editor)
+        self.views.addWidget(self.source)
+        layout.addWidget(self.views, 1)
+        self.preview_button.setChecked(True)
+        self.edit_button.toggled.connect(self._switch_view)
+        self.source.textChanged.connect(self._source_changed)
+        self._preview_stale = False
+
+    def load_material(self, text: str) -> None:
+        """只在载入作品或接收新稿时重置编辑器和撤销记录。"""
+        with QSignalBlocker(self.source):
+            self.source.setPlainText(text)
+        self._preview_stale = False
+        self.editor.render_source(text)
+        self.preview_button.setChecked(True)
+
+    def _source_changed(self) -> None:
+        self._preview_stale = True
+        self.material_changed.emit(self.stage, self.source.toPlainText())
+
+    def _switch_view(self, editing: bool) -> None:
+        if not editing and self._preview_stale:
+            self.editor.render_source(self.source.toPlainText())
+            self._preview_stale = False
+        self.views.setCurrentWidget(self.source if editing else self.editor)
+        if editing:
+            self.source.setFocus()
 
     def selection(self) -> str:
         if self.chapter is None:
+            if self.edit_button.isChecked():
+                return self.source.textCursor().selectedText().replace("\u2029", "\n")
             return self.editor.textCursor().selection().toPlainText().strip("\n")
         return self.editor.textCursor().selectedText().replace("\u2029", "\n")
 

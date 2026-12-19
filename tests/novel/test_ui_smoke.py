@@ -587,6 +587,7 @@ def test_long_discussion_reflows_markdown_and_retains_sources(workspace, tmp_pat
     assert doc.begin().blockFormat().headingLevel() == 2
     assert doc.find("童年").charFormat().fontWeight() >= 600
     assert doc.find("第一步").currentList() and doc.find("敲门").currentTable()
+    assert doc.find("人物").currentTable().cellAt(0, 0).firstCursorPosition().block().text() == "人物"
     assert doc.find("这是一句引文").blockFormat().leftMargin() > 0
     assert answer.toPlainText().endswith("这是最后一句。")
     assert "**原文**" in history.findChild(QTextEdit, "NovelUserMessage").toPlainText()
@@ -613,3 +614,85 @@ def test_long_discussion_reflows_markdown_and_retains_sources(workspace, tmp_pat
     assert w.save() and w.open_project(root)
     assert panel.session.messages[-1].content == text
     assert panel.messages.itemAt(panel.messages.count() - 2).widget().toPlainText().endswith("这是最后一句。")
+
+
+def test_material_edit_preview_quote_and_saved_generation(workspace, server, tmp_path):
+    from PySide6.QtWidgets import QSplitter
+
+    w = workspace
+    root = tmp_path / "手写作品"
+    begin(w, root)
+    expected = {}
+    for stage in MATERIALS:
+        w.rail.rows[stage].click()
+        page = w.pages[stage]
+        assert page.preview_button.isChecked() and page.editor.isVisible()
+        page.edit_button.click()
+        assert page.source.isVisible() and not page.source.isReadOnly()
+        text = f"## {STAGES[stage]}\n\n**渡口**\n\n**渡口**\n"
+        page.source.insertPlainText(text)
+        page.source.insertPlainText("尾行")
+        expected[stage] = text + "尾行"
+        assert w.dirty and not w.generate_button.isEnabled()
+        assert w.book.texts[stage] == expected[stage]
+        page.preview_button.click()
+        assert "**" not in page.editor.toPlainText() and "尾行" in page.editor.toPlainText()
+        page.edit_button.click()
+        page.source.undo()
+        assert w.book.texts[stage] == text
+        page.source.redo()
+        cursor = page.source.textCursor()
+        cursor.movePosition(QTextCursor.End)
+        cursor.movePosition(QTextCursor.PreviousBlock)
+        cursor.select(QTextCursor.LineUnderCursor)
+        page.source.setTextCursor(cursor)
+        w.findChild(QSplitter).setSizes([690, 380])
+        w.rail.rows["parameters"].click()
+        w.rail.rows[stage].click()
+        assert page.source.isVisible() and page.source.textCursor().selectedText() == "**渡口**"
+        w.revision_panel.quote_button.click()
+        context = w._discussion_context(preview=True)
+        assert context.quote_source.first_line == context.quote_source.last_line == 5
+        assert context.quote_source.unsaved and expected[stage] in context.messages[-1].content
+        w.rail.rows["chapters"].click()
+        w.generate_button.click()
+        assert "先保存" in w.problem.text() and not server
+        w.rail.rows[stage].click()
+        page.source.setFocus()
+        saved = QEventLoop()
+        w.save_button.clicked.connect(saved.quit)
+        QTest.keyClick(page.source, Qt.Key_S, Qt.ControlModifier)
+        QTimer.singleShot(1000, saved, saved.quit)
+        saved.exec()
+        w.save_button.clicked.disconnect(saved.quit)
+        assert not w.dirty and w.saved.texts[stage] == expected[stage]
+    assert w.open_project(root) and w.book.texts == expected
+    for stage in MATERIALS:
+        page = w.pages[stage]
+        assert page.preview_button.isChecked() and page.source.toPlainText() == expected[stage]
+        assert not page.source.document().isUndoAvailable()
+    w.rail.rows["chapters"].click()
+    w.generate_button.click()
+    wait(w)
+    assert len(server) == 1
+    assert all(text in server[0]["messages"][1]["content"] for text in expected.values())
+
+
+def test_material_generation_locks_source_and_resets_for_new_work(workspace, server, tmp_path):
+    w = workspace
+    begin(w, tmp_path / "生成作品")
+    w.rail.rows["world"].click()
+    page = w.pages["world"]
+    page.edit_button.click()
+    w.generate_button.click()
+    assert w.runner.busy and page.source.isReadOnly()
+    QTest.keyClicks(page.source, "blocked")
+    assert not page.source.toPlainText()
+    wait(w)
+    assert page.preview_button.isChecked() and len(server) == 1
+    page.edit_button.click()
+    assert page.source.toPlainText() == w.book.texts["world"] and not page.source.isReadOnly()
+    page.source.insertPlainText("手改")
+    assert w.save() and w.new_project(tmp_path / "另一部")
+    assert page.preview_button.isChecked() and not page.source.toPlainText()
+    assert not page.source.document().isUndoAvailable()

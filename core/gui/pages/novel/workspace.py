@@ -125,6 +125,8 @@ class NovelWorkspace(QWidget):
         self.generate_button.clicked.connect(self._generate)
         self.save_button.clicked.connect(self.save)
         self.parameters_page.changed.connect(self._parameters_changed)
+        for stage in MATERIALS:
+            self.pages[stage].material_changed.connect(self._material_changed)
         self.chapter_page.editor.textChanged.connect(self._chapter_changed)
         self.chapter_page.chapter.valueChanged.connect(self._show_chapter)
         self.revision_panel.changed.connect(self._changed)
@@ -148,7 +150,7 @@ class NovelWorkspace(QWidget):
             self.rail.set_work_title(book.parameters["novel_title"])
             self._restore_model(book.provider)
             for stage in MATERIALS:
-                self.pages[stage].editor.render_source(book.texts[stage])
+                self.pages[stage].load_material(book.texts[stage])
             with QSignalBlocker(self.chapter_page.chapter):
                 self.chapter_page.chapter.setValue(1)
             self._show_chapter(1)
@@ -182,8 +184,11 @@ class NovelWorkspace(QWidget):
         self._changed()
 
     def _set_material(self, stage: str, text: str) -> None:
+        self.pages[stage].load_material(text)
+        self._material_changed(stage, text)
+
+    def _material_changed(self, stage: str, text: str) -> None:
         self.book.texts[stage] = text
-        self.pages[stage].editor.render_source(text)
         self._changed()
 
     def _has_content(self) -> bool:
@@ -404,13 +409,14 @@ class NovelWorkspace(QWidget):
         self._request(key, label, messages, show_result)
 
     def _quote(self) -> None:
-        text = self.stack.currentWidget().selection()
+        page = self.stack.currentWidget()
+        text = page.selection()
         if not text.strip():
             self._error("未选中文字", "请先在当前页面选中想讨论的文字")
             return
         source = self._discussion_target()
-        if self.stage == "chapters":
-            cursor = self.chapter_page.editor.textCursor()
+        if self.stage == "chapters" or (self.stage in MATERIALS and page.edit_button.isChecked()):
+            cursor = (page.editor if self.stage == "chapters" else page.source).textCursor()
             document = cursor.document()
             first = document.findBlock(cursor.selectionStart()).blockNumber() + 1
             last = document.findBlock(cursor.selectionEnd() - 1).blockNumber() + 1
@@ -609,6 +615,8 @@ class NovelWorkspace(QWidget):
                        self.rail.config_button):
             widget.setEnabled(not self.busy)
         self.parameters_page.setEnabled(not self.runner.busy)
+        for stage in MATERIALS:
+            self.pages[stage].source.setReadOnly(self.runner.busy)
         self.chapter_page.chapter.setEnabled(not self.runner.busy)
         self.chapter_page.editor.setReadOnly(self.runner.busy)
         self.revision_panel.set_busy(self.chat_runner.busy)
