@@ -1,20 +1,23 @@
 """作品内多轮讨论。引用是文本副本，讨论区没有写入稿件的接口。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from math import ceil
+
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from core.generation.novel import Conversation, DiscussionSource, DiscussionTurn, Message
-from core.gui.pages.novel.content_page import PromptDialog
-from core.gui.widgets import VScrollArea, primary_button, secondary_button
+from core.gui.pages.novel.content_page import MaterialPreview, PromptDialog
+from core.gui.widgets import primary_button, secondary_button
 
 
 def _label(text: str, style: str = "") -> QLabel:
@@ -25,6 +28,81 @@ def _label(text: str, style: str = "") -> QLabel:
     label.setWordWrap(True)
     label.setTextInteractionFlags(Qt.TextSelectableByMouse)
     return label
+
+
+class _Message(MaterialPreview):
+    """按文档完整高度显示，纵向滚动交给整段会话。"""
+
+    def __init__(self, text: str, style: str = "NovelReply") -> None:
+        super().__init__("讨论消息")
+        self.setObjectName(style)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        if style == "NovelReply":
+            self.render_source(text)
+        else:
+            self.setPlainText(text)
+
+    def fit_width(self, width: int) -> None:
+        self.ensurePolished()
+        self.setFixedWidth(width)
+        document = self.document()
+        margins = self.contentsMargins()
+        available = max(1, width - margins.left() - margins.right())
+        document.setTextWidth(available)
+        size = document.size()
+        extra = self.horizontalScrollBar().sizeHint().height() if size.width() > available else 0
+        self.setFixedHeight(ceil(size.height()) + margins.top() + margins.bottom() + extra)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class _History(QScrollArea):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFrameShape(QScrollArea.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        transcript = QWidget()
+        transcript.setObjectName("DiscussionHistory")
+        self.messages = QVBoxLayout(transcript)
+        self.messages.setContentsMargins(0, 4, 5, 4)
+        self.messages.setAlignment(Qt.AlignTop)
+        self.messages.setSpacing(8)
+        self.setWidget(transcript)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.reflow()
+
+    def reflow(self, *, latest: bool = False) -> None:
+        bar = self.verticalScrollBar()
+        bottom = latest or bar.value() == bar.maximum()
+        width = self.viewport().width()
+        margins = self.messages.contentsMargins()
+        inner_width = width - margins.left() - margins.right()
+        if inner_width <= 0:
+            return
+        # 分隔栏拖动前记录屏幕顶部的原文位置，换行后恢复到同一个字。
+        anchor = None
+        for i in range(self.messages.count()):
+            item = self.messages.itemAt(i).widget()
+            if isinstance(item, _Message):
+                if not bottom and anchor is None and item.geometry().bottom() >= bar.value():
+                    point = QPoint(0, bar.value() - item.y() - item.contentsMargins().top())
+                    cursor = item.cursorForPosition(point)
+                    offset = bar.value() - item.y() - item.cursorRect(cursor).top()
+                    anchor = item, cursor, offset
+                item.fit_width(inner_width)
+            elif isinstance(item, QLabel):
+                item.setFixedHeight(item.heightForWidth(inner_width))
+        self.messages.invalidate()
+        self.widget().resize(width, self.messages.sizeHint().height())
+        self.messages.activate()
+        if bottom:
+            bar.setValue(bar.maximum())
+        elif anchor:
+            item, cursor, offset = anchor
+            bar.setValue(item.y() + item.cursorRect(cursor).top() + offset)
 
 
 class RevisionPanel(QWidget):
@@ -67,14 +145,8 @@ class RevisionPanel(QWidget):
                                     "关闭后附带当前页，正文页另含本章规划。")
         layout.addWidget(self.allow_tools)
 
-        self.scroll = VScrollArea()
-        transcript = QWidget()
-        transcript.setObjectName("DiscussionHistory")
-        self.messages = QVBoxLayout(transcript)
-        self.messages.setContentsMargins(0, 4, 5, 4)
-        self.messages.setAlignment(Qt.AlignTop)
-        self.messages.setSpacing(8)
-        self.scroll.setWidget(transcript)
+        self.scroll = _History()
+        self.messages = self.scroll.messages
         layout.addWidget(self.scroll, 1)
         self.progress = _label("", "Secondary")
         self.progress.hide()
@@ -208,16 +280,15 @@ class RevisionPanel(QWidget):
                 author.setAlignment(Qt.AlignRight)
             self.messages.addWidget(author)
             if turn and turn.quote:
-                self.messages.addWidget(_label(turn.quote, "NovelQuote"))
-            self.messages.addWidget(_label(msg.content, "NovelUserMessage" if user else ""))
+                self.messages.addWidget(_Message(turn.quote, "NovelQuote"))
+            self.messages.addWidget(_Message(msg.content, "NovelUserMessage" if user else "NovelReply"))
             previous = by_index.get(index - 1)
             if not user and previous and previous.sources:
                 sources = secondary_button(f"来源 · {len(previous.sources)}")
                 sources.clicked.connect(lambda checked=False, turn=previous: self._show_sources(turn))
                 self.messages.addWidget(sources, alignment=Qt.AlignLeft)
-        self.scroll.sync_content_height()
-        bar = self.scroll.verticalScrollBar()
-        QTimer.singleShot(0, self, lambda: bar.setValue(bar.maximum()))
+        self.scroll.reflow(latest=True)
+        QTimer.singleShot(0, self, lambda: self.scroll.reflow(latest=True))
         self._buttons()
 
     def _show_sources(self, turn: DiscussionTurn) -> None:

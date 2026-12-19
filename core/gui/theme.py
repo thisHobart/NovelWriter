@@ -95,8 +95,9 @@ QPlainTextEdit#NovelChatInput:focus, QPlainTextEdit#NovelIdea:focus,
 QSpinBox#NovelChapter:focus {{ border-color: {ACCENT}; }}
 QWidget#RevisionPanel {{ background: {CANVAS}; border-left: 1px solid {LINE}; }}
 QWidget#DiscussionHistory {{ background: {CANVAS}; }}
-QLabel#NovelUserMessage {{ background: {ACCENT_TINT}; border-radius: 5px; padding: 8px; }}
-QLabel#NovelQuote {{ background: {SURFACE}; border-left: 2px solid {ACCENT}; padding: 7px; }}
+QTextEdit#NovelReply {{ background: {CANVAS}; border: none; }}
+QTextEdit#NovelUserMessage {{ background: {ACCENT_TINT}; border: none; border-radius: 5px; padding: 8px; }}
+QLabel#NovelQuote, QTextEdit#NovelQuote {{ background: {SURFACE}; border: none; border-left: 2px solid {ACCENT}; padding: 7px; }}
 QWidget#Header {{ background: {CANVAS}; border-bottom: 1px solid {LINE}; }}
 QWidget#StatusBar {{ background: {SURFACE}; border-top: 1px solid {LINE}; }}
 QWidget#Card, QFrame#Card {{

@@ -557,3 +557,59 @@ def test_preview_preserves_code_and_ignores_embedded_html(workspace):
     assert "**标签：**原文" in page.editor.toPlainText()
     assert "<img src=" in page.editor.toPlainText()
     assert workspace.book.texts["world"] == source
+
+
+def test_long_discussion_reflows_markdown_and_retains_sources(workspace, tmp_path):
+    from PySide6.QtWidgets import QSplitter, QTextEdit
+
+    from core.generation.novel import DiscussionSource, DiscussionTurn
+
+    root = tmp_path / "多轮讨论"
+    w = workspace
+    begin(w, root)
+    w.window().resize(1600, 870)
+    panel = w.revision_panel
+    splitter = w.findChild(QSplitter)
+    text = ("## 三次生效\n\n- **童年：笑。** 旧楼的灯没亮。\n- **成年：**回家\n\n"
+            "1. 第一步\n2. 第二步\n\n> 这是一句引文。\n\n"
+            "| 人物 | 行动 |\n| --- | --- |\n| 林深 | 敲门 |\n\n"
+            + "他走到楼梯口，把钥匙收回去。\n\n" * 36 + "这是最后一句。")
+    for i in (0, 2):
+        turn = DiscussionTurn(i, "world", None, "世界设定\n" + "引用原文。" * 80,
+                              (DiscussionSource("world", None, 1, 2),))
+        panel.accept_reply("请保留 **原文**。" * 25, text, turn)
+    QApplication.processEvents()
+    history = panel.scroll
+    bar = history.verticalScrollBar()
+    replies = history.findChildren(QTextEdit, "NovelReply")
+    answer = replies[-1]
+    doc = answer.document()
+    assert doc.begin().blockFormat().headingLevel() == 2
+    assert doc.find("童年").charFormat().fontWeight() >= 600
+    assert doc.find("第一步").currentList() and doc.find("敲门").currentTable()
+    assert doc.find("这是一句引文").blockFormat().leftMargin() > 0
+    assert answer.toPlainText().endswith("这是最后一句。")
+    assert "**原文**" in history.findChild(QTextEdit, "NovelUserMessage").toPlainText()
+    answer.setTextCursor(doc.find("最后一句"))
+    for width in (520, 310, 375, 410, 278, 520):
+        splitter.setSizes([splitter.width() - width, width])
+        QApplication.processEvents()
+        assert bar.value() == bar.maximum() > 0
+        assert answer.textCursor().selectedText() == "最后一句"
+        for i in range(panel.messages.count()):
+            widget = panel.messages.itemAt(i).widget()
+            if isinstance(widget, QTextEdit):
+                assert widget.viewport().height() >= widget.document().size().height()
+                assert widget.verticalScrollBar().maximum() == 0
+                assert widget.width() <= history.viewport().width()
+        last = panel.messages.itemAt(panel.messages.count() - 1).widget()
+        assert last.geometry().bottom() < history.widget().height()
+    cursor = QTextCursor(doc.findBlockByNumber(18))
+    bar.setValue(answer.y() + answer.cursorRect(cursor).top())
+    for width in (310, 420, 520):
+        splitter.setSizes([splitter.width() - width, width])
+        QApplication.processEvents()
+        assert abs(answer.y() + answer.cursorRect(cursor).top() - bar.value()) < 30
+    assert w.save() and w.open_project(root)
+    assert panel.session.messages[-1].content == text
+    assert panel.messages.itemAt(panel.messages.count() - 2).widget().toPlainText().endswith("这是最后一句。")
