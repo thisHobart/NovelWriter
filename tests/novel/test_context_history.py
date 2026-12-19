@@ -62,6 +62,41 @@ def test_quoted_changes_and_assistant_suggestions_are_not_author_signals():
     assert history[12] not in selected
 
 
+def _retained_pairs(exchanges, question="信物最后是什么？"):
+    context = build_context(*prepare(CASES["history-short"]), allow_tools=False)
+    pairs = [(Message("user", exchanges.get(index, f"请看编号{index}的句子是否通顺。")),
+              Message("assistant", f"第{index}条回复。")) for index in range(20)]
+    context = replace(context, question=question, messages=(
+        context.messages[0], *(message for pair in pairs for message in pair), context.messages[-1],
+    ))
+    retained = compact_history(context).messages[2:-1]
+    return [pairs.index(pair) for pair in zip(retained[::2], retained[1::2])]
+
+
+@pytest.mark.parametrize("selection", ["就用第二个吧。", "照你说的来。", "前者不用了。", "不用了。", "换成后者。"])
+def test_relevant_exchange_keeps_its_short_author_selection(selection):
+    retained = _retained_pairs({5: "请列几个信物备选。", 6: selection, 7: "这句读起来怎样？"})
+    assert retained == [0, 5, 6, 16, 17, 18, 19]
+
+
+def test_selected_change_also_keeps_its_preceding_exchange():
+    retained = _retained_pairs({6: "那就改用前者。", 7: "好。"})
+    assert retained == [0, 5, 6, 7, 16, 17, 18, 19]
+
+
+def test_recent_selection_keeps_its_preceding_old_exchange():
+    retained = _retained_pairs({16: "这个就行。"})
+    assert retained == [0, 15, 16, 17, 18, 19]
+
+
+def test_budget_skips_a_group_that_cannot_fit_whole():
+    exchanges = {index: "我决定采用这一句。" for index in range(1, 7)}
+    exchanges.update({10: "信物有几种备选？", 11: "后者。", 13: "另一个信物呢？"})
+    retained = _retained_pairs(exchanges)
+
+    assert retained == [0, 1, 2, 3, 4, 5, 6, 13, 16, 17, 18, 19]
+
+
 def test_short_and_unpaired_histories_are_unchanged():
     short = build_context(*prepare(CASES["history-short"]), allow_tools=False)
     exact_limit = replace(short, messages=(short.messages[0], *short.messages[1:3] * 12, short.messages[-1]))
