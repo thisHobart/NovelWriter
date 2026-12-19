@@ -81,6 +81,14 @@ def test_discussion_omits_unlimited_genre_but_keeps_other_parameters():
     assert all(value in message for value in ("创作想法及要求：归船", "故事篇幅：短篇小说", "基调：自然流畅"))
 
 
+def test_discussion_marks_filtered_parameter_edit_as_unsaved():
+    saved = Novel()
+    edit = deepcopy(saved)
+    edit.parameters["genre"] = ""
+    snapshot = DiscussionSnapshot.copy(edit, saved, "parameters", None)
+    assert snapshot.document("parameters").unsaved
+
+
 def test_discussion_keeps_last_legacy_quote_for_followups(books):
     saved, _ = books
     old_message = Message("user", "【引用选段】\n上一轮的原文\n\n【作者的问题】\n上一轮的问题")

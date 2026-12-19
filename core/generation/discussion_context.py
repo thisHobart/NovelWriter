@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import accumulate
 from operator import itemgetter
 
@@ -158,7 +158,10 @@ class DiscussionSnapshot:
     def copy(cls, book: Novel, saved: Novel, stage: str, chapter: int | None) -> DiscussionSnapshot:
         if stage not in STAGES or (stage == "chapters" and (type(chapter) is not int or chapter < 1)):
             raise ValueError("请选择有效的讨论页面和章号")
-        documents = [Document.copy("parameters", None, _parameters(book), _parameters(saved))]
+        parameter_document = Document.copy("parameters", None, _parameters(book), _parameters(saved))
+        if book.parameters != saved.parameters:
+            parameter_document = replace(parameter_document, unsaved=True)
+        documents = [parameter_document]
         for key in MATERIALS:
             documents.append(Document.copy(key, None, book.texts[key], saved.texts[key]))
         numbers = book.chapters.keys() | saved.chapters.keys()
