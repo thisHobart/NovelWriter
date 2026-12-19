@@ -89,7 +89,9 @@ QPlainTextEdit#NovelIdea, QSpinBox#NovelChapter {{
 QPlainTextEdit#NovelIdea {{ font-size: 14px; }}
 QPlainTextEdit#NovelMaterial, QTextEdit#NovelMaterial {{ padding: 16px; font-size: 15px; }}
 QPlainTextEdit#NovelProse {{ padding: 22px; font-size: {FS_LG}px; }}
-QSpinBox#NovelChapter {{ padding: 4px 10px; min-height: 24px; }}
+QSpinBox#NovelChapter {{
+    padding: 4px 38px 4px 14px; min-height: 46px; font-size: 16px;
+}}
 QPlainTextEdit#NovelMaterial:focus, QTextEdit#NovelMaterial:focus, QPlainTextEdit#NovelProse:focus,
 QPlainTextEdit#NovelChatInput:focus, QPlainTextEdit#NovelIdea:focus,
 QSpinBox#NovelChapter:focus {{ border-color: {ACCENT}; }}

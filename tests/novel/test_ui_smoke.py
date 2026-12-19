@@ -128,6 +128,15 @@ def test_default_parameters_and_unrestricted_navigation(workspace, server, tmp_p
     assert not server
 
 
+def test_chapter_selector_has_large_up_down_control(workspace):
+    chapter = workspace.chapter_page.chapter
+    assert chapter.minimumHeight() >= 46
+    assert chapter.width() == 180
+    assert chapter.buttonSymbols().name == "UpDownArrows"
+    chapter.setValue(7)
+    assert chapter.value() == 7 and chapter.text() == "第 7 章"
+
+
 def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, monkeypatch, tmp_path):
     w = workspace
     root = tmp_path / "作品"
