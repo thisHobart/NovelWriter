@@ -267,7 +267,7 @@ def test_multi_call_and_round_http_protocol_no_tool_replay_in_new_turn(books, mo
     events = []
     result = discussion.discuss(CONFIG, context, CancelToken(), lambda text, _: events.append(text))
     assert not result.error and "灯亮了" in result.text and len(requests) == 3
-    assert "已查阅 · 搜索作品" in events and "等待模型回复 · 第 3 次请求" in events
+    assert "正在搜索相关内容…" in events and "正在思考中…" in events
     assert all(len(r["tools"]) == 6 and "max_tokens" not in r for r in requests)
     assert requests[0]["messages"] == [asdict(m) for m in context.messages]
     assert "只有渡口能退票。" not in str(requests[0]["messages"])
@@ -346,7 +346,7 @@ def test_loop_limit_and_cancel_before_followup(monkeypatch):
     token = CancelToken()
 
     def cancel_after_read(text, _):
-        if text.startswith("已查阅"):
+        if text.startswith(("正在查阅", "正在查看", "正在阅读", "正在搜索", "正在读取")):
             token.cancel()
 
     result = discussion.discuss(CONFIG, context, token, cancel_after_read)

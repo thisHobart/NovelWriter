@@ -188,7 +188,10 @@ def test_discussion_can_run_with_writing_and_stop_independently(app, window, mon
     window.status._stop.click()
     wait_for(app, lambda: not w.chat_runner.busy)
     assert w.runner.busy and w.status.selected_task() == "writing"
-    assert panel.session.draft == "这条规则可信吗？" and panel.send.isEnabled()
+    assert panel.session.draft == ""
+    assert panel.session.messages[-2].content == "这条规则可信吗？"
+    assert "已停止等待" in panel.session.messages[-1].content
+    assert not panel.send.isEnabled()
     assert not w.status._stop.isHidden() and w.status._stop.isEnabled()
     writing.release.set()
     wait_for(app, lambda: not w.busy)

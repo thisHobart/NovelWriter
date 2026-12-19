@@ -22,12 +22,12 @@ from core.generation.writing import display_messages
 MAX_TOOL_ROUNDS = 8
 MAX_CALLS_PER_ROUND = 12
 TOOL_LABELS = {
-    "get_work_overview": "查看作品目录",
-    "read_material": "读取阶段材料",
-    "read_chapter": "读取章正文",
-    "read_chapter_plan": "读取章节规划",
-    "search_work": "搜索作品",
-    "read_passage": "读取原文片段",
+    "get_work_overview": "正在查看作品目录…",
+    "read_material": "正在查阅阶段材料…",
+    "read_chapter": "正在阅读章节正文…",
+    "read_chapter_plan": "正在查看章节规划…",
+    "search_work": "正在搜索相关内容…",
+    "read_passage": "正在读取原文片段…",
 }
 
 
@@ -106,7 +106,7 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
     try:
         for round_number in range(1, MAX_TOOL_ROUNDS + 2):
             token.raise_if_cancelled()
-            progress(f"等待模型回复 · 第 {round_number} 次请求", -1)
+            progress("正在思考中…", -1)
             attempted += 1
             response = await text_model.request_chat(config, messages, token, specs)
             choices = getattr(response, "choices", None)
@@ -177,8 +177,7 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
                             executed = True
                 completed_calls[index] = replace(call, result=_json(result), executed=executed)
                 rounds[-1] = replace(reply, calls=tuple(completed_calls))
-                status = "已查阅" if executed else "未完成"
-                progress(f"{status} · {TOOL_LABELS.get(call.name, '未知工具')}", -1)
+                progress(TOOL_LABELS.get(call.name, "正在查阅作品…") if executed else "查阅未完成", -1)
             if not new_requests:
                 raise ValueError("模型反复发出相同的查阅请求，本轮讨论已停止")
 

@@ -359,13 +359,15 @@ def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(work
     assert all(x not in before for x in unsent)
     assert "当前讨论对象】第 1 章正文（未保存）" in before
     panel.send.click()
+    assert "这里能退票吗？" in panel.session.messages[-2].content
+    assert "AI 正在思考中" in panel.session.messages[-1].content
     w.chapter_page.chapter.setValue(2)
     w.chapter_page.editor.setPlainText("下一章在码头。")
     wait(w)
     assert len(calls) == 2 and "下一章" not in str(calls)
     assert all(x not in str(calls[0]) for x in unsent)
     assert panel.session.turns[0].chapter == 1 and "第 2 章" in panel.target.text()
-    assert panel.progress.text() == "已查阅 2 次"
+    assert not panel.progress.isVisible()
     source_button = next(button for button in panel.findChildren(QPushButton) if button.text().startswith("来源"))
     sources, _ = preview(source_button)
     assert "第 1 章正文 · 第 1–2 行（未保存）" in sources
@@ -431,8 +433,9 @@ def test_empty_reply_and_connection_error_preserve_input(workspace, monkeypatch,
     panel.send.click()
     wait(w)
     assert len(calls) == 1 and "模拟断网" in w.problem.text()
-    assert not panel.session.messages and panel.session.quote == "不要丢失引用"
-    assert panel.input.toPlainText() == "请帮我分析" and panel.send.isEnabled()
+    assert panel.session.messages[0].content == "请帮我分析"
+    assert "请求失败" in panel.session.messages[1].content
+    assert panel.session.quote == "" and not panel.input.toPlainText() and not panel.send.isEnabled()
 
     def empty(config, messages, token):
         from core.generation.novel import RequestRecord, Usage

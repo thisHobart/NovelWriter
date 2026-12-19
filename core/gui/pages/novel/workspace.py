@@ -498,7 +498,10 @@ class NovelWorkspace(QWidget):
             return
         panel = self.revision_panel
         message_index = len(panel.session.messages)
-        panel.set_progress("等待模型回复")
+        pending_turn = DiscussionTurn(message_index, context.snapshot.stage, context.snapshot.chapter,
+                                      context.quote, (), context.quote_source)
+        panel.begin_pending(context.question, pending_turn)
+        panel.set_progress("正在思考中…")
 
         def accept(result: discussion.DiscussionResult, token: CancelToken) -> tuple[str, str]:
             if token.cancelled and not result.cancelled:
@@ -508,18 +511,21 @@ class NovelWorkspace(QWidget):
             self.book.record_discussion(result.trace, complete=complete and not result.notice)
             self._discussion_controls()
             if result.cancelled:
+                panel.finish_pending("已停止等待，远端可能仍在处理。")
                 panel.set_progress("")
                 return "已停止等待", "远端可能仍在处理，问题和引用已保留"
             if result.error:
+                panel.finish_pending("请求失败：" + result.error)
                 panel.set_progress("")
                 return "请求失败", result.error
             if complete:
                 turn = DiscussionTurn(message_index, context.snapshot.stage, context.snapshot.chapter,
                                       context.quote, result.sources, context.quote_source)
-                panel.accept_reply(context.question, result.text, turn)
+                panel.finish_pending(result.text, turn)
             reads = sum(call.executed for reply in result.trace.rounds for call in reply.calls)
-            panel.set_progress(f"已查阅 {reads} 次" if reads else "")
+            panel.set_progress("")
             if result.notice:
+                panel.finish_pending(result.text or "请检查模型回复。")
                 return "请检查模型回复", result.notice
             return "讨论已回复 · 未保存", ""
 
@@ -580,11 +586,13 @@ class NovelWorkspace(QWidget):
 
         def cancelled() -> None:
             if chat:
+                self.revision_panel.finish_pending("已停止等待，远端可能仍在处理。")
                 self.revision_panel.set_progress("")
             finish("已停止等待", "远端可能仍在处理，当前内容未改动")
 
         def failed(exc: BaseException) -> None:
             if chat:
+                self.revision_panel.finish_pending("请求失败：" + (str(exc) or type(exc).__name__))
                 self.revision_panel.set_progress("")
             finish("请求失败", str(exc) or type(exc).__name__)
 

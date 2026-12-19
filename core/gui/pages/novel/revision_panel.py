@@ -264,12 +264,38 @@ class RevisionPanel(QWidget):
         self.remove.setVisible(bool(quote))
 
     def accept_reply(self, question: str, answer: str, turn: DiscussionTurn) -> None:
+        if getattr(self, "_pending_index", None) is not None:
+            self.finish_pending(answer, turn)
+            return
         if not self.session.messages:
             self.session.title = question.strip().splitlines()[0][:24]
         self.session.turns.append(turn)
         self.session.messages.extend([Message("user", question), Message("assistant", answer)])
+        self._render()
+        self.changed.emit()
+
+    def begin_pending(self, question: str, turn: DiscussionTurn) -> None:
+        if not self.session.messages:
+            self.session.title = question.strip().splitlines()[0][:24]
+        self.session.turns.append(turn)
+        self.session.messages.extend([Message("user", question), Message("assistant", "")])
         self.session.draft = self.session.quote = ""
         self.session.quote_source = None
+        self._pending_index = len(self.session.messages) - 1
+        self._pending_turn_index = len(self.session.turns) - 1
+        self.session.messages[-1] = Message("assistant", "AI 正在思考中…")
+        self._render()
+        self.changed.emit()
+
+    def finish_pending(self, answer: str, turn: DiscussionTurn | None = None) -> None:
+        index = getattr(self, "_pending_index", None)
+        if index is None or index >= len(self.session.messages):
+            return
+        self.session.messages[index] = Message("assistant", answer)
+        if turn is not None:
+            self.session.turns[getattr(self, "_pending_turn_index")] = turn
+        self._pending_index = None
+        self._pending_turn_index = None
         self._render()
         self.changed.emit()
 
