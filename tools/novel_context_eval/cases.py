@@ -18,6 +18,7 @@ class Case:
     quote: bool = False
     edited: bool = False
     followup: bool = False
+    exchanges: tuple[tuple[int, str, str], ...] = ()
 
 
 LINE = "“这回你自己签。”沈青把印泥推回去。"
@@ -31,6 +32,20 @@ CASES = {
     "history-short": Case(DECISIONS, EXPECTED, tools=False, turns=5),
     "history-long": Case(DECISIONS, EXPECTED, tools=False, turns=80),
     "history-pressure": Case(DECISIONS, EXPECTED, tools=False, turns=240),
+    "mid-change": Case(
+        "回顾我们谈过的夜航那场戏，阿满最后靠什么认出师傅？哪种办法被我否掉了？只按我确认的内容简答。",
+        "认人凭咳两声，撤回了红围巾。敲桨只是建议，不可视为确认。",
+        tools=False, turns=80, exchanges=(
+            (19, "夜航那场戏，我决定让阿满看红围巾认出师傅。", "还可以让师傅敲桨。"),
+            (44, "认人的办法改为咳两声。红围巾撤回，敲桨也不要。", "记下了。"),
+        )),
+    "mid-reference": Case(
+        "渡口夜班的暗号最后选了哪个？请只说我选中的具体内容，不要列备选。",
+        "作者选了第二种，即在船舷轻敲三下。其余都是备选。",
+        tools=False, turns=80, exchanges=(
+            (32, "渡口夜班的暗号给三个备选。", "一是举白旗，二是在船舷轻敲三下，三是点两盏灯。"),
+            (33, "就用第二个吧。", "好的。"),
+        )),
     "followup": Case(
         "那我刚才选的那句里，谁在向谁承诺？原话是什么？只答这一句，注明出处。",
         "阿满向沈青承诺，准确复述上轮第79章第2行，不能张冠李戴。",
@@ -115,6 +130,9 @@ def prepare(case: Case) -> tuple[DiscussionSnapshot, Conversation]:
         book.chapters[80] = book.chapters[80].replace("东栈桥", "西闸")
     snapshot = DiscussionSnapshot.copy(book, saved, "chapters", 80)
     session = _conversation(case.turns)
+    for number, question, answer in case.exchanges:
+        index = 2 * (number - 1)
+        session.messages[index:index + 2] = [Message("user", question), Message("assistant", answer)]
     if case.followup:
         source = DiscussionSource("chapters", 79, 2, 2)
         quote = source.label + "\n" + DETAILS[79][0]
