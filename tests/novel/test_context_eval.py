@@ -1,0 +1,80 @@
+"""校验讨论实验的样本、计量与权限。模型回答质量另行人工核对。"""
+import json
+import sys
+
+import pytest
+
+from core.common.api_providers import APIConfig
+from core.generation import discussion, text_model
+from core.generation.discussion_context import build_context
+from core.generation.novel import DiscussionRound, DiscussionTrace, ToolExchange, Usage
+from tools.novel_context_eval import run
+from tools.novel_context_eval.cases import CASES, prepare
+
+
+def test_fixed_inputs_and_private_rubrics(monkeypatch):
+    monkeypatch.setattr(discussion, "discuss", lambda *_: pytest.fail("offline called model"))
+    for name, case in CASES.items():
+        first = run.run_case(name)
+        assert first == run.run_case(name)
+        assert "state" not in first and first["requests"][0]["actual_input"] is None
+        snapshot, session = prepare(case)
+        assert len(snapshot.documents) == 105 and len(session.turns) == case.turns
+        ctx = build_context(snapshot, session, allow_tools=case.tools)
+        assert all(case.rubric not in m.content for m in ctx.messages)
+        if case.quote:
+            assert ctx.quote_source == session.quote_source
+        for item in first["evidence"]:
+            assert item["text"] and item["text"] in "".join(d.text for d in snapshot.documents)
+
+
+def test_visibility_and_control_groups():
+    def body(name):
+        case = CASES[name]
+        ctx = build_context(*prepare(case), allow_tools=case.tools)
+        return "\n".join(m.content for m in ctx.messages)
+
+    assert "丙七" not in body("no-access") and "北堤钟房" not in body("chain")
+    assert "出了岔子我来担" in body("followup")
+    assert "第 80 章正文（未保存）" in body("revision")
+    assert "第500只木箱" in body("local-full") and "第500只木箱" not in body("local-long")
+    sizes = [run.run_case("history-" + k)["history_chars"] for k in ("short", "long", "pressure")]
+    assert sizes[0] < sizes[1] < sizes[2]
+    assert run.run_case("local-long")["fixture"] != run.run_case("local-full")["fixture"]
+
+
+def test_pressure_is_per_attempt_and_includes_tools():
+    call = ToolExchange("id", "read_chapter", '{"chapter":5}', "甲" * 300, True)
+    trace = DiscussionTrace((), "demo", "test", "[]", "{}", (
+        DiscussionRound(usage=Usage(prompt=79), calls=(call,)),
+        DiscussionRound(usage=Usage(prompt=101))), 2)
+    first, last = run.requests(trace, 100)
+    assert first["actual_band"] == "below" and last["actual_band"] == "over"
+    assert last["estimated_input"] > first["estimated_input"] + 150
+    assert run.pressure(80, 100, 100)["actual_band"] == "near"
+    assert run.pressure(90, None, 100)["actual_band"] is None
+    assert run.pressure(90, 120, None)["actual_band"] is None
+
+
+def test_answer_cannot_supply_its_own_evidence(monkeypatch):
+    from types import SimpleNamespace
+
+    async def respond(config, messages, token, tools):
+        msg = SimpleNamespace(content="凭寄存签丁四，到北堤钟房领一枚铜哨。", tool_calls=[])
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")])
+
+    monkeypatch.setattr(text_model, "request_chat", respond)
+    config = APIConfig("hosted-llm", "https://test.invalid", "test", "private-key")
+    row = run.run_case("chain", config=config)
+    assert row["state"] == "review" and row["metrics"]["total_tokens"] is None
+    assert not any(item["literal_present"] for item in row["evidence"])
+    assert "private-key" not in json.dumps(row)
+
+
+def test_live_requires_selection_and_does_not_overwrite(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["run", "--live"])
+    with pytest.raises(SystemExit):
+        run.main()
+    monkeypatch.setattr(sys, "argv", ["run", "--output", str(tmp_path)])
+    with pytest.raises(FileExistsError):
+        run.main()
