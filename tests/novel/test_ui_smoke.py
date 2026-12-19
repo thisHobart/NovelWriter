@@ -696,3 +696,42 @@ def test_material_generation_locks_source_and_resets_for_new_work(workspace, ser
     assert w.save() and w.new_project(tmp_path / "另一部")
     assert page.preview_button.isChecked() and not page.source.toPlainText()
     assert not page.source.document().isUndoAvailable()
+
+
+def test_copy_reply_markdown_into_material(workspace, monkeypatch):
+    from core.generation.novel import DiscussionTurn
+
+    w = workspace
+    panel = w.revision_panel
+    paragraph = "- **归来：心里那点暖意。** " + "他走到楼梯口。" * 40
+    section = "## 三次生效\n\n- **童年：笑。** 灯坏了。\n\n" + paragraph
+    raw = "建议如下。\n\n" + section + "\n\n这是说明。"
+    panel.accept_reply("怎么改？", raw, DiscussionTurn(0, "world", None, ""))
+    reply = panel.messages.itemAt(3).widget()
+    w.rail.rows["world"].click()
+    page = w.pages["world"]
+    page.edit_button.click()
+    for start, end, expected in (
+        ("归来", "口。", paragraph),
+        ("三次生效", "口。", section),
+        ("心里", "暖意", "**心里那点暖意**"),
+        ("他走到", "楼梯口", "他走到楼梯口"),
+    ):
+        doc = reply.document()
+        cursor = doc.find(start)
+        cursor.setPosition(cursor.selectionStart())
+        last = doc.find(end, cursor).selectionEnd()
+        if end == "口。":
+            last = doc.find("这是说明").selectionStart() - 1
+        cursor.setPosition(last, QTextCursor.KeepAnchor)
+        reply.setTextCursor(cursor)
+        data = reply.createMimeDataFromSelection()
+        page.source.insertFromMimeData(data)
+        assert w.book.texts["world"] == expected
+        assert "**" not in data.text()
+        page.source.undo()
+        assert not w.book.texts["world"]
+    copied = []
+    monkeypatch.setattr(QApplication.clipboard(), "setText", copied.append)
+    next(b for b in panel.findChildren(QPushButton) if b.text() == "复制整条原文").click()
+    assert copied == [raw]

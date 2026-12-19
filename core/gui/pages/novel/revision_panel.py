@@ -1,10 +1,12 @@
 """作品内多轮讨论。引用是文本副本，讨论区没有写入稿件的接口。"""
 from __future__ import annotations
 
+import re
 from math import ceil
 
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QHBoxLayout,
@@ -16,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.generation.novel import Conversation, DiscussionSource, DiscussionTurn, Message
-from core.gui.pages.novel.content_page import MaterialPreview, PromptDialog
+from core.gui.pages.novel.content_page import REPLY_MARKDOWN, MaterialPreview, PromptDialog
 from core.gui.widgets import primary_button, secondary_button
 
 
@@ -36,11 +38,42 @@ class _Message(MaterialPreview):
     def __init__(self, text: str, style: str = "NovelReply") -> None:
         super().__init__("讨论消息")
         self.setObjectName(style)
+        self.markdown = text if style == "NovelReply" else None
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         if style == "NovelReply":
             self.render_source(text)
         else:
             self.setPlainText(text)
+
+    def _selected_markdown(self) -> str:
+        cursor = self.textCursor()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        if start == 0 and end == self.document().characterCount() - 1:
+            return self.markdown
+        # 整段优先取原文，避免 Qt 导出时给长句插入换行。
+        first = self.document().findBlock(start)
+        last = self.document().findBlock(end - 1)
+        if start == first.position() and end >= last.position() + last.length() - 1:
+            lines = self.markdown.splitlines()
+            indexes = [i for i, line in enumerate(lines) if line.strip()]
+            if len(indexes) == self.document().blockCount():
+                selected = "\n".join(lines[indexes[first.blockNumber()]:indexes[last.blockNumber()] + 1])
+                preview = MaterialPreview("选段")
+                preview.render_source(selected)
+                if preview.toPlainText() == cursor.selection().toPlainText().strip("\n"):
+                    return selected
+        markdown = cursor.selection().toMarkdown().rstrip("\n")
+        if start > first.position() and first.textList():
+            markdown = re.sub(r"^ *(?:[-*+] |\d+[.)] )", "", markdown)
+        return markdown
+
+    def createMimeDataFromSelection(self) -> QMimeData:
+        data = super().createMimeDataFromSelection()
+        if self.markdown is not None and self.textCursor().hasSelection():
+            # Qt 延迟创建剪贴板格式，先读取文本再附加原文。
+            data.text()
+            data.setData(REPLY_MARKDOWN, self._selected_markdown().encode("utf-8"))
+        return data
 
     def fit_width(self, width: int) -> None:
         self.ensurePolished()
@@ -283,10 +316,20 @@ class RevisionPanel(QWidget):
                 self.messages.addWidget(_Message(turn.quote, "NovelQuote"))
             self.messages.addWidget(_Message(msg.content, "NovelUserMessage" if user else "NovelReply"))
             previous = by_index.get(index - 1)
-            if not user and previous and previous.sources:
-                sources = secondary_button(f"来源 · {len(previous.sources)}")
-                sources.clicked.connect(lambda checked=False, turn=previous: self._show_sources(turn))
-                self.messages.addWidget(sources, alignment=Qt.AlignLeft)
+            if not user:
+                actions = QWidget()
+                row = QHBoxLayout(actions)
+                row.setContentsMargins(0, 0, 0, 0)
+                copy = secondary_button("复制整条原文")
+                copy.setToolTip("复制整条回复的 Markdown 原文")
+                copy.clicked.connect(lambda checked=False, text=msg.content: QApplication.clipboard().setText(text))
+                row.addWidget(copy)
+                if previous and previous.sources:
+                    sources = secondary_button(f"来源 · {len(previous.sources)}")
+                    sources.clicked.connect(lambda checked=False, turn=previous: self._show_sources(turn))
+                    row.addWidget(sources)
+                row.addStretch()
+                self.messages.addWidget(actions)
         self.scroll.reflow(latest=True)
         QTimer.singleShot(0, self, lambda: self.scroll.reflow(latest=True))
         self._buttons()

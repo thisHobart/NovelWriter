@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
+from PySide6.QtCore import QMimeData, QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import (
     QFont, QImage, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextOption,
 )
@@ -103,6 +103,17 @@ class MaterialPreview(QTextEdit):
         self.moveCursor(QTextCursor.Start)
 
 
+REPLY_MARKDOWN = "application/x-novelwriter-reply-markdown"
+
+
+class _MaterialEditor(QPlainTextEdit):
+    def insertFromMimeData(self, source: QMimeData) -> None:
+        if source.hasFormat(REPLY_MARKDOWN):
+            self.insertPlainText(bytes(source.data(REPLY_MARKDOWN)).decode("utf-8"))
+        else:
+            super().insertFromMimeData(source)
+
+
 class ContentPage(QWidget):
     material_changed = Signal(str, str)
 
@@ -151,7 +162,7 @@ class ContentPage(QWidget):
         self.views = QStackedWidget()
         self.editor = MaterialPreview(title)
         self.editor.setPlaceholderText(f"点击「编辑」手写{title}，或点击「生成」。")
-        self.source = QPlainTextEdit()
+        self.source = _MaterialEditor()
         self.source.setObjectName("NovelMaterial")
         self.source.setAccessibleName(title + " Markdown 原文")
         self.source.setPlaceholderText(f"在这里编辑{title}，支持 Markdown。")
