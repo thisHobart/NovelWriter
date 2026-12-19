@@ -137,6 +137,24 @@ def test_chapter_selector_has_large_up_down_control(workspace):
     assert chapter.value() == 7 and chapter.text() == "第 7 章"
 
 
+def test_chapter_catalog_shows_total_titles_and_switches(workspace):
+    w = workspace
+    w.book.texts["scenes"] = "# 第 1 章  雾中的渡口\n场景一\n\n## 第 3 章：最后的船票\n场景二"
+    w.book.chapters[2] = "已经写好的正文"
+    w._refresh_chapter_catalog()
+    page = w.chapter_page
+    assert page.chapter_total.text() == "共 3 章"
+    assert [(number, title, body) for number, (title, body) in page._chapter_catalog] == [
+        (1, "雾中的渡口", False), (2, "", True), (3, "最后的船票", False),
+    ]
+    menu = page._chapter_menu()
+    assert [action.text() for action in menu.actions()] == [
+        "第 1 章  雾中的渡口", "第 2 章  ✓", "第 3 章  最后的船票",
+    ]
+    menu.actions()[1].trigger()
+    assert page.chapter.value() == 2 and page.editor.toPlainText() == "已经写好的正文"
+
+
 def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, monkeypatch, tmp_path):
     w = workspace
     root = tmp_path / "作品"

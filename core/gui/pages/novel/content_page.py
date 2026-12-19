@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QMenu,
     QSpinBox,
     QStackedWidget,
     QTextEdit,
@@ -135,6 +136,14 @@ class ContentPage(QWidget):
             self.chapter.setFixedWidth(180)
             self.chapter.setMinimumHeight(46)
             line.addWidget(self.chapter)
+            self.chapter_total = QLabel("共 1 章")
+            self.chapter_total.setObjectName("Secondary")
+            line.addWidget(self.chapter_total)
+            self.chapter_list_button = secondary_button("章节列表")
+            self.chapter_list_button.setObjectName("NovelChapterList")
+            self.chapter_list_button.clicked.connect(self.show_chapter_list)
+            line.addWidget(self.chapter_list_button)
+            line.addStretch()
             layout.addLayout(line)
             self.editor = QPlainTextEdit()
             self.editor.setObjectName("NovelProse")
@@ -172,6 +181,37 @@ class ContentPage(QWidget):
         self.edit_button.toggled.connect(self._switch_view)
         self.source.textChanged.connect(self._source_changed)
         self._preview_stale = False
+
+    def set_chapter_catalog(self, entries: list[tuple[int, str, bool]]) -> None:
+        """更新章节列表。条目为章节号、标题和是否已有正文。"""
+        normalized = sorted({int(number): (title.strip(), bool(has_body))
+                             for number, title, has_body in entries if int(number) > 0}.items())
+        if self.chapter is None:
+            return
+        self._chapter_catalog = normalized
+        self.chapter_total.setText(f"共 {len(normalized)} 章")
+
+    def show_chapter_list(self) -> None:
+        if self.chapter is None:
+            return
+        menu = self._chapter_menu()
+        menu.exec(self.chapter_list_button.mapToGlobal(self.chapter_list_button.rect().bottomLeft()))
+
+    def _chapter_menu(self) -> QMenu:
+        menu = QMenu(self)
+        for number, (title, has_body) in self._chapter_catalog:
+            label = f"第 {number} 章"
+            if title:
+                label += f"  {title}"
+            if has_body:
+                label += "  ✓"
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(number == self.chapter.value())
+            action.triggered.connect(lambda _checked=False, value=number: self.chapter.setValue(value))
+        if not menu.actions():
+            menu.addAction("暂无章节").setEnabled(False)
+        return menu
 
     def load_material(self, text: str) -> None:
         """只在载入作品或接收新稿时重置编辑器和撤销记录。"""

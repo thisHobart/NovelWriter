@@ -33,6 +33,7 @@ from core.generation.novel import (
 )
 from core.generation.novel_store import FILENAME, ProjectFile
 from core.generation.writing import (
+    CHAPTER_HEADING,
     build_messages,
     generated_chapter_text,
     target_key,
@@ -154,6 +155,7 @@ class NovelWorkspace(QWidget):
             with QSignalBlocker(self.chapter_page.chapter):
                 self.chapter_page.chapter.setValue(1)
             self._show_chapter(1)
+            self._refresh_chapter_catalog()
             self.revision_panel.set_sessions(book.conversations)
             self.revision_panel.allow_tools.setChecked(False)
             self.revision_panel.set_progress("")
@@ -181,6 +183,7 @@ class NovelWorkspace(QWidget):
             self.book.chapters[number] = text
         else:
             self.book.chapters.pop(number, None)
+        self._refresh_chapter_catalog()
         self._changed()
 
     def _set_material(self, stage: str, text: str) -> None:
@@ -189,7 +192,30 @@ class NovelWorkspace(QWidget):
 
     def _material_changed(self, stage: str, text: str) -> None:
         self.book.texts[stage] = text
+        if stage == "scenes":
+            self._refresh_chapter_catalog()
         self._changed()
+
+    @staticmethod
+    def _chapter_titles(text: str) -> dict[int, str]:
+        titles: dict[int, str] = {}
+        for match in CHAPTER_HEADING.finditer(text):
+            number = int(match[1])
+            line_end = text.find("\n", match.start())
+            line = text[match.start(): line_end if line_end >= 0 else len(text)]
+            rest = line[match.end() - match.start():]
+            rest = rest.strip().strip("【】*# ").lstrip("：:、.·|- ").strip()
+            if rest and number not in titles:
+                titles[number] = rest
+        return titles
+
+    def _refresh_chapter_catalog(self) -> None:
+        planned = self._chapter_titles(self.book.texts.get("scenes", ""))
+        written = self._chapter_titles("\n".join(self.book.chapters.values()))
+        numbers = set(planned) | set(self.book.chapters) | {self.chapter_page.chapter.value()}
+        entries = [(number, planned.get(number) or written.get(number) or "", number in self.book.chapters)
+                   for number in sorted(numbers)]
+        self.chapter_page.set_chapter_catalog(entries)
 
     def _has_content(self) -> bool:
         if self.stage in MATERIALS:
@@ -208,6 +234,7 @@ class NovelWorkspace(QWidget):
         with QSignalBlocker(self.chapter_page.editor):
             self.chapter_page.editor.setPlainText(self.book.chapters.get(number, ""))
         if not self._loading:
+            self._refresh_chapter_catalog()
             self.problem.hide()
             self._buttons()
 
