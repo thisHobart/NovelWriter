@@ -71,6 +71,16 @@ def test_discussion_keeps_intent_and_quote_context_in_both_modes(books, allow_to
         build_context(snapshot, Conversation(), allow_tools=False)
 
 
+def test_discussion_omits_unlimited_genre_but_keeps_other_parameters():
+    book = Novel()
+    book.parameters["idea"] = "归船"
+    context = build_context(DiscussionSnapshot.copy(book, book, "parameters", None),
+                            Conversation(draft="检查参数"), allow_tools=False)
+    message = context.messages[-1].content
+    assert "题材：不限" not in message
+    assert all(value in message for value in ("创作想法及要求：归船", "故事篇幅：短篇小说", "基调：自然流畅"))
+
+
 def test_discussion_keeps_last_legacy_quote_for_followups(books):
     saved, _ = books
     old_message = Message("user", "【引用选段】\n上一轮的原文\n\n【作者的问题】\n上一轮的问题")

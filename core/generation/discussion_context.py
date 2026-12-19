@@ -202,7 +202,7 @@ class DiscussionSnapshot:
 
 def _parameters(book: Novel) -> str:
     return "\n".join(f"{label}：{book.parameters[k]}" for k, label in PARAMETERS.items()
-                     if book.parameters[k].strip())
+                    if book.parameters[k].strip() and not (k == "genre" and book.parameters[k] == "不限"))
 
 
 @dataclass(frozen=True)
