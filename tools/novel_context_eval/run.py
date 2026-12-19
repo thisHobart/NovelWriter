@@ -14,6 +14,7 @@ from core.generation import discussion, text_model
 from core.generation.discussion_context import build_context
 from core.generation.discussion_tools import tool_specs
 from tools.novel_context_eval.cases import CASES, prepare
+from tools.novel_context_eval.history import compact_history
 from tools.novel_context_eval.metrics import summarize
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,11 +62,13 @@ def requests(trace, budget):
     return rows
 
 
-def run_case(name, budget=None, config=None):
+def run_case(name, budget=None, config=None, *, variant=None):
     case = CASES[name]
     snapshot, session = prepare(case)
     fixture = digest([asdict(snapshot), asdict(session), case.tools])
     ctx = build_context(snapshot, session, allow_tools=case.tools)
+    if variant == "extractive":
+        ctx = compact_history(ctx)
     tools = tool_specs() if case.tools else []
     messages = [asdict(m) for m in ctx.messages]
     evidence = []
@@ -76,8 +79,13 @@ def run_case(name, budget=None, config=None):
                question=case.question, tools=case.tools, history_turns=case.turns,
                history_chars=sum(len(m.content) for m in ctx.messages[1:-1]),
                directory_chars=len(snapshot.directory()), first_request_hash=digest([messages, tools]))
+    if variant is not None:
+        row.update(variant=variant, messages=messages, metrics=None, seconds=None)
     if config is None:
-        row["requests"] = [pressure(estimate(messages, tools, {}), None, budget)]
+        estimated = estimate(messages, tools, {})
+        row["requests"] = [pressure(estimated, None, budget)]
+        if variant is not None:
+            row["peak_estimated_input_tokens"] = estimated
         return row
 
     started = perf_counter()
@@ -87,6 +95,9 @@ def run_case(name, budget=None, config=None):
                requests=requests(trace, budget), metrics=summarize(trace),
                sources=[s.label for s in result.sources], error=result.error, notice=result.notice,
                cancelled=result.cancelled, answer=result.text)
+    if variant is not None:
+        row["peak_estimated_input_tokens"] = max(
+            (request["estimated_input"] for request in row["requests"]), default=None)
     # Only count material supplied to the model, never its own answer or an unreturned tool result.
     supplied = [m.content for m in trace.messages if m.role != "assistant"]
     for reply in trace.rounds[:max(0, trace.attempted - 1)]:
@@ -108,6 +119,7 @@ def main():
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--output", type=Path, help="New directory. Existing paths are never overwritten")
     parser.add_argument("--input-budget", type=int, help="Diagnostic bands only. Does not limit requests")
+    parser.add_argument("--compare-history", action="store_true", help="Compare full and extracted history")
     args = parser.parse_args()
     if args.live and not (args.case and args.output):
         parser.error("Live experiments require explicit --case and --output")
@@ -125,16 +137,22 @@ def main():
     print(run, flush=True)
     incomplete = False
     for iteration in range(1, args.repeat + 1):
+        variants = (None,)
+        if args.compare_history:
+            variants = ("v0", "extractive") if iteration % 2 else ("extractive", "v0")
         for name in names:
-            row = run_case(name, args.input_budget, config)
-            record = dict(run=run, iteration=iteration, **row)
-            if args.output:
-                with (args.output / f"{name}-{iteration}.json").open("x", encoding="utf-8", newline="\n") as f:
-                    json.dump(record, f, ensure_ascii=False, indent=2)
-                    f.write("\n")
-            incomplete |= row.get("state") == "incomplete"
-            print(name, iteration, row.get("state", "offline"), row["requests"],
-                  row.get("metrics", {}), row.get("error", ""), flush=True)
+            for variant in variants:
+                row = run_case(name, args.input_budget, config, variant=variant)
+                record = dict(run=run, iteration=iteration, **row)
+                suffix = f"-{variant}" if variant is not None else ""
+                if args.output:
+                    path = args.output / f"{name}-{iteration}{suffix}.json"
+                    with path.open("x", encoding="utf-8", newline="\n") as f:
+                        json.dump(record, f, ensure_ascii=False, indent=2)
+                        f.write("\n")
+                incomplete |= row.get("state") == "incomplete"
+                print(f"{name}{suffix}", iteration, row.get("state", "offline"), row["requests"],
+                      row.get("metrics", {}), row.get("error", ""), flush=True)
     if incomplete:
         raise SystemExit(1)
 
