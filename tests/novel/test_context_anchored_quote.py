@@ -105,6 +105,22 @@ def test_backfill_requires_relevant_question_and_visible_structured_source(prepa
     assert anchor_quote(context, invalid) == (context, None)
 
 
+@pytest.mark.parametrize(("question", "expected"), [
+    ("上轮选段不要复述原文，只分析语气。", False),
+    ("刚才选的那句和原文有什么不同？", False),
+    ("上轮选段的原文在哪里？只要行号。", False),
+    ("请只分析上轮选段的语气，不要贴原文。", False),
+    ("请把上一轮选段逐字贴出来。", True),
+    ("请逐字复述上轮选段的原话，保留换行和标点，说明谁把什么交给了谁并注明出处。", True),
+    ("那我刚才选的那句里，谁在向谁承诺？原话是什么？只答这一句，注明出处。", True),
+])
+def test_quote_intent(prepared, question, expected):
+    snapshot, session, *_ = prepared
+    session.draft = question
+    ctx = build_context(snapshot, session, allow_tools=False)
+    assert (anchor_quote(ctx, session)[1] is not None) == expected
+
+
 def test_unrelated_flow_matches_extractive(prepared, monkeypatch):
     snapshot, session, *_ = prepared
     session.draft = "上轮选段的语气自然吗？"

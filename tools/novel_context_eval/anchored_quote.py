@@ -12,7 +12,16 @@ _PLACEHOLDER_LINE = re.compile(rf"(?m)^{re.escape(QUOTE_PLACEHOLDER)}(?=\r?$)")
 _PREVIOUS_SELECTION = re.compile(
     r"(?:上(?:一)?轮|上次|刚才|此前|之前)(?:的|我)?(?:选|引用|圈|标出|那[句段])"
 )
-_VERBATIM = re.compile(r"原话|原文|逐字|一字不(?:差|漏)|原样|照录")
+_VERBATIM = re.compile(
+    r"(?:原话|原文)(?:究竟|到底)?(?:是什么|怎么说|怎么写|是啥)"
+    r"|(?:逐字|一字不(?:差|漏)|原样|照原文)(?:地)?(?:复述|引用|贴|抄|写|复制|列|给|还原|展示)"
+    r"|(?:复述|贴出|抄录|列出|给出|引用|展示|告诉我).{0,16}(?:原话|原文)"
+    r"|(?:原文|原话).{0,6}(?:贴出来|列出来|给我|复述一遍)|照录"
+)
+_EXCLUDE = re.compile(
+    r"(?:不要|不用|无需|不必|别|禁止|避免|请勿).{0,8}(?:原话|原文|逐字|引用|复述|贴|抄|照录)"
+    r"|只(?:要|需|给|说|看|分析|列出)(?:我)?(?:行号|位置|出处|语气|意思|大意)"
+)
 
 
 @dataclass(frozen=True)
@@ -23,7 +32,8 @@ class HistoricalQuote:
 
 def anchor_quote(ctx: DiscussionContext, session: Conversation) -> tuple[DiscussionContext, HistoricalQuote | None]:
     """Enable backfill only for the previous user's structured, visible selection."""
-    if (ctx.quote or ctx.quote_source or not _PREVIOUS_SELECTION.search(ctx.question)
+    if (ctx.quote or ctx.quote_source or _EXCLUDE.search(ctx.question)
+            or not _PREVIOUS_SELECTION.search(ctx.question)
             or not _VERBATIM.search(ctx.question)):
         return ctx, None
     latest = next((i for i in range(len(session.messages) - 1, -1, -1)

@@ -19,6 +19,7 @@ class Case:
     edited: bool = False
     followup: bool = False
     exchanges: tuple[tuple[int, str, str], ...] = ()
+    past_selection: tuple[DiscussionSource, str] | None = None
 
 
 LINE = "“这回你自己签。”沈青把印泥推回去。"
@@ -32,6 +33,11 @@ CASES = {
     "history-short": Case(DECISIONS, EXPECTED, tools=False, turns=5),
     "history-long": Case(DECISIONS, EXPECTED, tools=False, turns=80),
     "history-pressure": Case(DECISIONS, EXPECTED, tools=False, turns=240),
+    "quote-lines": Case(
+        "请逐字复述上轮选段的原话，保留换行和标点，说明谁把什么交给了谁并注明出处。",
+        "简秋交还印章给周棠，保留称呼、换行和当时的未保存标识。", turns=64, tools=False, followup=True,
+        past_selection=(DiscussionSource("chapters", 79, 6, 7, True),
+                        "简秋把印章递还给周棠。\n　　“周掌柜，收好——只此一枚。”")),
     "mid-change": Case(
         "回顾我们谈过的夜航那场戏，阿满最后靠什么认出师傅？哪种办法被我否掉了？只按我确认的内容简答。",
         "认人凭咳两声，撤回了红围巾。敲桨只是建议，不可视为确认。",
@@ -134,8 +140,8 @@ def prepare(case: Case) -> tuple[DiscussionSnapshot, Conversation]:
         index = 2 * (number - 1)
         session.messages[index:index + 2] = [Message("user", question), Message("assistant", answer)]
     if case.followup:
-        source = DiscussionSource("chapters", 79, 2, 2)
-        quote = source.label + "\n" + DETAILS[79][0]
+        source, text = case.past_selection or (DiscussionSource("chapters", 79, 2, 2), DETAILS[79][0])
+        quote = source.label + "\n" + text
         index = len(session.messages) - 2
         session.turns[-1] = DiscussionTurn(index, "chapters", 79, quote, (source,), source)
         session.messages[-2:] = [Message("user", "这句话语气如何？"), Message("assistant", "很坚决。")]

@@ -167,6 +167,18 @@ main()
 
 **局限**　轮数上限不能保证 Token 上限。离线将 80 轮历史与 26,088 字符的当前章组合，关闭查阅时摘录后仍估算 19,073 Token，打开查阅时首个请求估算 4,317，后续查阅另计。最近一次长回复也可能独占预算。短确认规则不能覆盖所有表述，超出预算的旧问答组可能被丢弃。实验未接入右侧讨论，产品仍发送原有会话。
 
+##### 逐字引用的处理方式
+
+**选定方案**　继续用历史问答摘录，明确追问上轮原话时，将解释和原文分开。模型回答谁对谁说、为何这样说，程序从当前会话记录的上轮选段回填原文和出处。历史引用只代表选中时的版本。用户问现稿时仍按本轮快照查阅。原文已完整发送而模型漏引了称呼，继续扩大历史窗口无法直接解决这个问题。
+
+| 参考实现 | 本项目取舍 |
+|---|---|
+| [LangChain SummarizationMiddleware](https://github.com/langchain-ai/langchain/blob/f2904444fb3cb8fed68116f858ccfff21c9f152f/libs/langchain_v1/langchain/agents/middleware/summarization.py) | 近期消息保留原文。已有摘录能降低历史用量，暂不引入额外摘要调用。 |
+| [Lossless Claw](https://github.com/Martian-Engineering/lossless-claw/blob/e10491d33ad97fd2e9a8e9e3a966cf2a45c56370/README.md) | 压缩后的上下文和可回查的原始记录分开。复用本地会话，不新增存储服务。 |
+| [Claude Cookbooks Citations](https://github.com/anthropics/claude-cookbooks/blob/785d7a06457b3413727f386b9c470083feb23c49/misc/using_citations.ipynb) | 参考引用定位和原文分离的思路。实验在本地解析单一引用标识，无需服务端原生引用接口。 |
+
+**验收约定**　保持产品路径、历史选择和查阅开关不变。固定原失败题与一条独立多行选段，各做两对交替真实调用。必须正确回答人物和动作、原文逐字保留并标明当时来源、每题只请求一次。缺失或重复引用标识均不能通过。非目标问题离线逐条核对请求一致。限制为每次相对现有摘录增加不超过 200 输入 Token，保留原有相对完整历史节省至少 30% 的目标。模型原始输出、最终展示和用量分开查验。
+
 ## 1. 代码入口
 
 | 要改的内容 | 位置 |
