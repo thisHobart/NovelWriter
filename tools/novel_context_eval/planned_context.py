@@ -45,7 +45,7 @@ def git(*args: str) -> str:
 
 
 def _terms(text: str) -> set[str]:
-    words = set(re.findall(r"[A-Za-z0-9_]+|[\u3400-\u9fff]", text.lower()))
+    words = set(re.findall(r"[A-Za-z0-9_]+", text.lower()))
     cjk = re.findall(r"[\u3400-\u9fff]", text)
     words.update(a + b for a, b in zip(cjk, cjk[1:]))
     return words
@@ -87,7 +87,9 @@ def material_index(snapshot, question: str) -> str:
         item = row[2]
         key = (item["stage"], item["chapter"], item["first_line"], item["last_line"])
         unique[key] = row
-    selected = list(unique.values())[:420]
+    # 先保留每章代表段落，再加入全局相关段落。不能在这里按总数截断，
+    # 否则后面的章节会在规划前被整体丢弃。
+    selected = list(unique.values())
     return json.dumps([row[2] for row in selected], ensure_ascii=False)
 
 
