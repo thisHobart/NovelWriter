@@ -2,9 +2,10 @@
 import argparse
 import json
 import subprocess
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from hashlib import sha256
+from itertools import product
 from pathlib import Path
 from time import perf_counter
 
@@ -17,6 +18,15 @@ from tools.novel_context_eval.cases import CASES, prepare
 from tools.novel_context_eval.metrics import summarize
 
 ROOT = Path(__file__).resolve().parents[2]
+P0 = """查阅作品时，优先使用已经提供的原文和查阅结果。
+
+每次查阅后，判断当前证据是否足以回答作者的问题。
+证据充分且不存在影响结论的矛盾时，直接回答。
+
+仅在缺少必要依据、存在矛盾或需要核实原文时继续查阅。
+避免仅为重复确认已经明确的事实而再次搜索。
+
+证据不足时，明确说明缺少的依据，不得自行编造。"""
 
 
 def git(*args):
@@ -61,11 +71,14 @@ def requests(trace, budget):
     return rows
 
 
-def run_case(name, budget=DEFAULT_DISCUSSION_CONTEXT_TOKENS, config=None):
+def run_case(name, budget=DEFAULT_DISCUSSION_CONTEXT_TOKENS, config=None, *, p0=False):
     case = CASES[name]
     snapshot, session = prepare(case)
     fixture = digest([asdict(snapshot), asdict(session), case.tools])
     ctx = build_context(snapshot, session, allow_tools=case.tools)
+    if p0 and case.tools:
+        system, *rest = ctx.messages
+        ctx = replace(ctx, messages=(replace(system, content=system.content + "\n\n" + P0), *rest))
     tools = tool_specs() if case.tools else []
     messages = [asdict(m) for m in ctx.messages]
     evidence = []
@@ -107,6 +120,7 @@ def main():
     parser.add_argument("--case", action="append", choices=CASES, help="Repeat to select multiple cases")
     parser.add_argument("--live", action="store_true", help="Call the configured model (may incur charges)")
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--compare-p0", action="store_true", help="Alternate baseline and lookup stopping prompt")
     parser.add_argument("--output", type=Path, help="New directory. Existing paths are never overwritten")
     parser.add_argument("--input-budget", type=int, default=DEFAULT_DISCUSSION_CONTEXT_TOKENS,
                         help="Diagnostic bands only (default: %(default)s)")
@@ -127,16 +141,21 @@ def main():
     print(run, flush=True)
     incomplete = False
     for iteration in range(1, args.repeat + 1):
-        for name in names:
-            row = run_case(name, args.input_budget, config)
+        variants = (False, True) if iteration % 2 else (True, False)
+        for name, p0 in product(names, variants if args.compare_p0 else (False,)):
+            row = run_case(name, args.input_budget, config, p0=p0)
             record = dict(run=run, iteration=iteration, **row)
+            suffix = ""
+            if args.compare_p0:
+                record["variant"] = "p0" if p0 else "base"
+                suffix = "-" + record["variant"]
             if args.output:
-                path = args.output / f"{name}-{iteration}.json"
+                path = args.output / f"{name}-{iteration}{suffix}.json"
                 with path.open("x", encoding="utf-8", newline="\n") as f:
                     json.dump(record, f, ensure_ascii=False, indent=2)
                     f.write("\n")
             incomplete |= row.get("state") == "incomplete"
-            print(name, iteration, row.get("state", "offline"), row["requests"],
+            print(name + suffix, iteration, row.get("state", "offline"), row["requests"],
                   row.get("metrics", {}), row.get("error", ""), flush=True)
     if incomplete:
         raise SystemExit(1)

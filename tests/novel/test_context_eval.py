@@ -88,6 +88,20 @@ def test_run_cli_records_effective_budget(tmp_path, monkeypatch, args, budget):
     assert record["run"]["input_budget"] == budget
 
 
+def test_p0_pairs(tmp_path, monkeypatch):
+    output = tmp_path / "pairs"
+    monkeypatch.setattr(sys, "argv", ["run", "--compare-p0", "--case", "chain", "--case", "no-access",
+                                     "--repeat", "2", "--output", str(output)])
+    run.main()
+    for name in ("chain", "no-access"):
+        for i in (1, 2):
+            base, p0 = [json.loads((output / f"{name}-{i}-{v}.json").read_text(encoding="utf-8"))
+                        for v in ("base", "p0")]
+            assert base["fixture"] == p0["fixture"]
+            assert base["first_request_hash"] == run.run_case(name)["first_request_hash"]
+            assert (base["first_request_hash"] != p0["first_request_hash"]) == CASES[name].tools
+
+
 def test_answer_cannot_supply_its_own_evidence(monkeypatch):
     from types import SimpleNamespace
 
