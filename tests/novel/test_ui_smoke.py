@@ -1,6 +1,7 @@
 """通过真实 Qt 控件、任务通道和 OpenAI SDK 验收单阶段工作区，网络使用内存服务。"""
 import json
 import os
+from dataclasses import asdict
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox, QP
 
 from core.common import api_providers as api
 from core.generation import novel_store, text_model
+from core.generation.discussion_tools import tool_specs
 from core.generation.novel import MATERIALS, STAGES
 from core.generation.novel_store import FILENAME, ProjectFile
 from core.generation.writing import display_messages
@@ -193,7 +195,7 @@ def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, mon
         else:
             assert editor.toPlainText() == text
         assert w.dirty and w.save_button.isEnabled()
-        assert "输入 13" in w.status._right.text() and f"作品累计 {number * 20}" in w.status._right.text()
+        assert w.discussion_meter.usage.text() == f"作品累计 {number * 20} Token"
         assert "test-only-key" not in (root / FILENAME).read_text(encoding="utf-8")
         assert all(msg["content"] in before for msg in server[-1]["messages"])
         assert [msg["role"] for msg in server[-1]["messages"]] == ["system", "user"]
@@ -284,6 +286,82 @@ def test_discussion_preview_without_a_question(workspace, server):
     assert not panel.send.isEnabled() and not server
 
 
+def test_discussion_meter_tracks_current_preview_and_project_total(workspace, monkeypatch, server, tmp_path):
+    w = workspace
+    meter = w.discussion_meter
+    panel = w.revision_panel
+    assert w.project is None and meter.ring.isVisible() and meter.ring.width() == 16
+    assert meter.usage.text() == "作品累计 0 Token" and meter.capacity.text().endswith(" / 256K")
+    assert "估算" in meter.ring.toolTip() and "%" in meter.ring.toolTip()
+    root = tmp_path / "第一本"
+    begin(w, root)
+
+    contexts = []
+    original = w._discussion_context
+
+    def context_for_preview(*, preview=False):
+        context = original(preview=preview)
+        if preview:
+            contexts.append(context)
+        return context
+
+    monkeypatch.setattr(w, "_discussion_context", context_for_preview)
+    for draft in ("甲", "甲乙", "甲乙丙"):
+        panel.input.setPlainText(draft)
+    assert not contexts
+    QTest.qWait(200)
+    assert len(contexts) == 1 and "甲乙丙" in contexts[-1].messages[-1].content
+    without_tools = meter.capacity.text()
+    panel.allow_tools.click()
+    QTest.qWait(200)
+    assert contexts[-1].allow_tools and meter.capacity.text() != without_tools
+    panel.attach("独立引用")
+    w.rail.rows["chapters"].click()
+    w.chapter_page.chapter.setValue(2)
+    QTest.qWait(200)
+    assert "第 2 章正文" in contexts[-1].messages[-1].content
+    assert "独立引用" in contexts[-1].messages[-1].content
+
+    panel.send.click()
+    w._refresh_capacity()
+    assert meter.ring.isVisible() and w.status._stop.isVisible()
+    pending = panel.pending_reply
+    assert pending is not None and pending in contexts[-1].messages
+    payload = {"messages": [asdict(message) for message in contexts[-1].messages if message is not pending],
+               **api.request_options(w.selected_model()), "tools": tool_specs()}
+    estimated = text_model.estimate_tokens(json.dumps(payload, ensure_ascii=False))
+    assert meter.capacity.text() == f"约 {estimated:,} / 256K"
+    wait(w)
+    QTest.qWait(200)
+    assert meter.usage.text() == "作品累计 20 Token" and len(server) == 1
+    assert "第 1 次回应" in contexts[-1].messages[-2].content
+    first_capacity = meter.capacity.text()
+
+    panel.new_button.click()
+    assert meter.usage.text() == "作品累计 20 Token"
+    QTest.qWait(200)
+    assert meter.capacity.text() != first_capacity
+    panel.input.setPlainText("另一个会话的问题")
+    panel.send.click()
+    wait(w)
+    assert meter.usage.text() == "作品累计 40 Token"
+    panel.history.setCurrentIndex(1)
+    assert meter.usage.text() == "作品累计 40 Token"
+    QTest.qWait(200)
+    assert meter.capacity.text() == first_capacity
+
+    second = tmp_path / "第二本"
+    assert w.save() and w.new_project(second)
+    assert meter.ring.isVisible() and meter.usage.text() == "作品累计 0 Token"
+    panel.input.setPlainText("第二本的问题")
+    panel.send.click()
+    wait(w)
+    assert meter.usage.text() == "作品累计 20 Token"
+    assert w.save() and w.open_project(root)
+    assert meter.usage.text() == "作品累计 40 Token"
+    assert w.open_project(second) and meter.usage.text() == "作品累计 20 Token"
+
+
 @pytest.mark.parametrize("allow_tools", [False, True])
 def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path, allow_tools):
     w = workspace
@@ -353,7 +431,10 @@ def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path, 
     assert w.book.chapters == {1: text}
 
 
-def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(workspace, monkeypatch, tmp_path):
+@pytest.mark.parametrize("final_total", [7, None])
+def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(
+    workspace, monkeypatch, tmp_path, final_total,
+):
     from types import SimpleNamespace
 
     w = workspace
@@ -376,11 +457,11 @@ def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(work
             chapter = SimpleNamespace(type="function", id="chapter-1", function=SimpleNamespace(
                 name="read_chapter", arguments='{"chapter":1}'))
             return SimpleNamespace(choices=[SimpleNamespace(finish_reason="tool_calls", message=SimpleNamespace(
-                content=None, tool_calls=[world, chapter]))])
+                content=None, tool_calls=[world, chapter]))], usage=SimpleNamespace(total_tokens=11))
         assert "只有渡口能退票" in messages[-2]["content"]
         assert "渡口有风" in messages[-1]["content"]
         return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(
-            content="可以。见世界设定第 1 行。"))])
+            content="可以。见世界设定第 1 行。"))], usage=SimpleNamespace(total_tokens=final_total))
 
     monkeypatch.setattr(text_model, "request_chat", respond)
     before, _ = preview(panel.preview)
@@ -395,6 +476,10 @@ def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(work
     w.chapter_page.editor.setPlainText("下一章在码头。")
     wait(w)
     assert len(calls) == 2 and "下一章" not in str(calls)
+    expected = "作品累计 18 Token" if final_total else "作品累计 11 Token（不含缺失）"
+    assert w.discussion_meter.usage.text() == expected
+    if final_total is None:
+        assert "1 次请求缺少实测用量" in w.discussion_meter.usage.toolTip()
     assert all(x not in str(calls[0]) for x in unsent)
     assert panel.session.turns[0].chapter == 1 and "第 2 章" in panel.target.text()
     assert not panel.progress.isVisible()
@@ -477,7 +562,7 @@ def test_empty_reply_and_connection_error_preserve_input(workspace, monkeypatch,
     w.generate_button.click()
     wait(w)
     assert "未返回文字" in w.problem.text() and w.generate_button.isEnabled()
-    assert len(calls) == 2 and "合计 9" in w.status._right.text()
+    assert len(calls) == 2 and w.discussion_meter.usage.text() == "作品累计 9 Token（不含缺失）"
     assert not w.pages["world"].editor.toPlainText()
     assert w.parameters_page.title_edit.text() == "渡口"
 

@@ -232,6 +232,11 @@ class RevisionPanel(QWidget):
         self.progress.setText(text)
         self.progress.setVisible(bool(text))
 
+    @property
+    def pending_reply(self) -> Message | None:
+        index = getattr(self, "_pending_index", None)
+        return self.session.messages[index] if index is not None else None
+
     def _new(self) -> None:
         if self.session.messages or self.session.draft or self.session.quote:
             self.sessions.insert(0, Conversation())

@@ -317,6 +317,10 @@ class AppStatusBar(QWidget):
     def set_right(self, text: str) -> None:
         self._right.setText(text)
 
+    def add_right_widget(self, widget: QWidget) -> None:
+        layout = self.layout()
+        layout.insertWidget(layout.indexOf(self._stop), widget)
+
     def set_context(self, text: str) -> None:
         self._context.setText(text)
 

@@ -1,12 +1,14 @@
 """手动选择阶段和章节，显式生成、讨论、保存。"""
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import asdict
 from pathlib import Path
 from typing import TypeVar
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
@@ -28,6 +30,7 @@ from core.generation.discussion_context import (
     DiscussionSnapshot,
     build_context,
 )
+from core.generation.discussion_tools import tool_specs
 from core.generation.novel import (
     MATERIALS,
     STAGES,
@@ -46,6 +49,7 @@ from core.generation.writing import (
 from core.gui.feature import FeatureHost
 from core.gui.model_config_dialog import ModelConfigDialog
 from core.gui.pages.novel.content_page import ContentPage, PromptDialog
+from core.gui.pages.novel.discussion_meter import DiscussionMeter
 from core.gui.pages.novel.parameters_page import ParametersPage
 from core.gui.pages.novel.revision_panel import RevisionPanel
 from core.gui.pages.novel.step_rail import StepRail
@@ -85,6 +89,12 @@ class NovelWorkspace(QWidget):
         for page in self.pages.values():
             self.stack.addWidget(page)
         self.revision_panel = RevisionPanel()
+        self.discussion_meter = DiscussionMeter()
+        self.status.add_right_widget(self.discussion_meter)
+        self._capacity_timer = QTimer(self)
+        self._capacity_timer.setSingleShot(True)
+        self._capacity_timer.setInterval(150)
+        self._capacity_timer.timeout.connect(self._refresh_capacity)
         self._layout()
         self._wire()
         self._load(None, Novel())
@@ -136,6 +146,8 @@ class NovelWorkspace(QWidget):
         self.chapter_page.editor.textChanged.connect(self._chapter_changed)
         self.chapter_page.chapter.valueChanged.connect(self._show_chapter)
         self.revision_panel.changed.connect(self._changed)
+        self.revision_panel.history.currentIndexChanged.connect(self._schedule_capacity)
+        self.revision_panel.allow_tools.toggled.connect(self._schedule_capacity)
         self.revision_panel.quote_requested.connect(self._quote)
         self.revision_panel.send_requested.connect(self._discuss)
         self.revision_panel.preview_requested.connect(self._preview_discussion)
@@ -170,6 +182,9 @@ class NovelWorkspace(QWidget):
             self._loading = False
         self._navigate("parameters")
         self._idle()
+        self.discussion_meter.set_usage(book.total_tokens, book.missing_usage)
+        self._capacity_timer.stop()
+        self._refresh_capacity()
 
     @property
     def dirty(self) -> bool:
@@ -256,6 +271,7 @@ class NovelWorkspace(QWidget):
 
     def _buttons(self) -> None:
         self.revision_panel.set_target(self._discussion_target().label)
+        self._schedule_capacity()
         writing = self.stage != "parameters"
         self.generate_button.setVisible(writing)
         self.preview_button.setVisible(writing)
@@ -321,7 +337,7 @@ class NovelWorkspace(QWidget):
             self.status.set_context("作品已保存 · " + location)
         else:
             self.status.set_done("作品已保存", location)
-            self.status.set_right(self.book.usage_label())
+        self._schedule_capacity()
         return True
 
     def _confirm_leave(self) -> bool:
@@ -357,7 +373,6 @@ class NovelWorkspace(QWidget):
                 self.rail.model_combo.setCurrentIndex(index)
                 self.host.model_settings_saved()
                 self.status.set_done("模型配置已保存", self._location())
-                self.status.set_right(self.book.usage_label())
         finally:
             dialog.deleteLater()
 
@@ -471,6 +486,19 @@ class NovelWorkspace(QWidget):
         snapshot = DiscussionSnapshot.copy(self.book, self.saved, target.stage, target.chapter)
         panel = self.revision_panel
         return build_context(snapshot, panel.session, allow_tools=panel.allow_tools.isChecked(), preview=preview)
+
+    def _schedule_capacity(self) -> None:
+        if not self._loading:
+            self._capacity_timer.start()
+
+    def _refresh_capacity(self) -> None:
+        context = self._discussion_context(preview=True)
+        pending = self.revision_panel.pending_reply
+        payload = {"messages": [asdict(message) for message in context.messages if message is not pending],
+                   **api.request_options(self.selected_model())}
+        if context.allow_tools:
+            payload["tools"] = tool_specs()
+        self.discussion_meter.set_capacity(text_model.estimate_tokens(json.dumps(payload, ensure_ascii=False)))
 
     def _preview_discussion(self) -> None:
         context = self._discussion_context(preview=True)
@@ -606,17 +634,15 @@ class NovelWorkspace(QWidget):
 
         def finish(title: str, reason: str = "") -> None:
             self.status.remove_task(channel, token)
+            self.discussion_meter.set_usage(self.book.total_tokens, self.book.missing_usage)
             if reason:
                 self.problem.setText(f"{label} · {reason}")
                 self.problem.show()
             if self.status.selected_task() is not None:
                 self.status.set_context(title + " · " + self._location())
-                self._running_usage()
                 return
             show = self.status.set_error if reason else self.status.set_done
             show(title, self._location())
-            tracked = self._last_discussion_attempt
-            self.status.set_right(self.book.usage_label(tracked.trace if chat and tracked else None))
 
         def cancelled() -> None:
             if chat:
@@ -641,16 +667,6 @@ class NovelWorkspace(QWidget):
         if task is not None:
             self.status.start_task(channel, token, lambda: TaskText(
                 action, location=self._location(), stopping=token.cancelled))
-            self._running_usage()
-
-    def _running_usage(self) -> None:
-        if self.book.last_request or self.book.total_tokens or self.book.missing_usage:
-            total = self.book.total_tokens
-            missing = self.book.missing_usage
-            if missing and not total:
-                self.status.set_right("Token 未提供")
-            else:
-                self.status.set_right(f"累计 {total:,} Token" + ("（不含缺失）" if missing else ""))
 
     def _sync_controls(self) -> None:
         for widget in (self.rail.new_button, self.rail.open_button, self.rail.model_combo,
@@ -674,14 +690,12 @@ class NovelWorkspace(QWidget):
             self.status.set_idle(f"旧作品 · 保存将新建 {FILENAME}  ·  {self._location()}")
         else:
             self.status.set_idle(self._location())
-        self.status.set_right(self.book.usage_label())
 
     def _error(self, title: str, reason: str) -> None:
         self.problem.setText(reason)
         self.problem.show()
         if not self.busy:
             self.status.set_error(title, self._location())
-            self.status.set_right(self.book.usage_label())
 
     # Feature 生命周期
     @property
