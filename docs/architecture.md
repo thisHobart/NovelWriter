@@ -22,7 +22,7 @@ flowchart TB
 
 | 工作区 | 自己管理的内容 | 设计入口 |
 |---|---|---|
-| 小说创作 | 作品参数、设定与人物资料、故事结构、场景规划、正文和 AI 讨论 | [小说架构](novel/architecture.md) · [MVP 目标架构](novel/architecture.md#mvp-目标架构) |
+| 小说创作 | 作品参数、设定与人物资料、故事结构、场景规划、正文和 AI 讨论 | [小说架构](novel/architecture.md) · [MVP 目标架构](novel/architecture.md#mvp-目标架构) · [1.x 剧情联动](novel/architecture.md#5-从单章生成到剧情联动设计中)（设计中） |
 | 短视频脚本 | 原文、改写、分镜、提示词、对话、资产图片、镜头选图与视频任务 | [短视频架构](short_video/architecture.md) |
 | 图片创作 | 图片工作流配置、生成和编辑任务、结果预览与另存 | [图片架构](image_creation/architecture.md) |
 
