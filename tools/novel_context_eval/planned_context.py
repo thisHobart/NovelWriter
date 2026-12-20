@@ -20,6 +20,7 @@ from core.common import api_providers as api
 from core.common.cancellation import CancelToken
 from core.generation import discussion, text_model
 from core.generation.discussion_context import DiscussionContext, build_context
+from core.generation.discussion_tools import run_tool
 from core.generation.novel import Message
 from tools.novel_context_eval.cases import CASES, prepare
 
@@ -141,6 +142,61 @@ def planner_messages(snapshot, session) -> tuple[Message, ...]:
     )
 
 
+STAGED_PLANNER_RULES = """你只负责制定首轮查阅计划，不回答作者的问题。
+请返回 JSON，不要使用 Markdown。格式是：
+{"queries":["连续原文关键词"],"reason":"为什么先查这些词"}
+关键词应直接来自作者问题、引用或当前材料，最多 4 个，避免过于常见的单字。
+后续查阅会根据搜索结果继续进行。
+"""
+
+
+def staged_planner_messages(snapshot, session) -> tuple[Message, ...]:
+    current = snapshot.document(snapshot.stage, snapshot.chapter).location.label
+    return (
+        Message("system", STAGED_PLANNER_RULES),
+        Message("user", "【作者的问题】\n" + session.draft +
+                "\n\n【当前讨论对象】\n" + current +
+                "\n\n【作品目录】\n" + snapshot.directory()),
+    )
+
+
+def parse_queries(text: str) -> list[str]:
+    plan = parse_plan(text)
+    queries = plan.get("queries", [])
+    if not isinstance(queries, list):
+        raise ValueError("AI 首轮查阅计划缺少 queries 数组")
+    return list(dict.fromkeys(query.strip() for query in queries[:4]
+                             if isinstance(query, str) and query.strip()))
+
+
+def staged_retrieval(snapshot, queries: list[str]):
+    selected = []
+    seen = set()
+    executed_queries = []
+
+    def search(query: str):
+        result = run_tool(snapshot, "search_work", {"query": query, "limit": 20}, CancelToken())
+        executed_queries.append(query)
+        return result
+
+    for query in queries:
+        result = search(query)
+        if not result.data.get("matches"):
+            # 规划模型常返回自然短语，而搜索工具需要连续原文关键词。
+            # 仅在整句无命中时拆成二字词，避免扩大正常查询的结果集。
+            for term in sorted(_terms(query), key=lambda value: (-len(value), value)):
+                if len(term) >= 2 and term != query:
+                    result = search(term)
+                    if result.data.get("matches"):
+                        break
+        for item, source in zip(result.data.get("matches", []), result.sources):
+            key = (source.stage, source.chapter, source.first_line, source.last_line)
+            if key not in seen:
+                seen.add(key)
+                selected.append((source, item["text"], f"首轮搜索：{query}", 1))
+    return selected, executed_queries
+
+
 def append_selected(context: DiscussionContext, selected) -> DiscussionContext:
     if not selected:
         return context
@@ -152,12 +208,18 @@ def append_selected(context: DiscussionContext, selected) -> DiscussionContext:
     return replace(context, messages=messages, allow_tools=True)
 
 
-def run_case(name: str, config: api.APIConfig):
+def run_case(name: str, config: api.APIConfig, strategy: str = "paragraph"):
     case = CASES[name]
     snapshot, session = prepare(case)
-    plan_reply = text_model.complete(config, planner_messages(snapshot, session), CancelToken())
+    planner_input = (planner_messages(snapshot, session) if strategy == "paragraph"
+                     else staged_planner_messages(snapshot, session))
+    plan_reply = text_model.complete(config, planner_input, CancelToken())
     plan = parse_plan(plan_reply.text)
-    selected = read_selections(snapshot, plan)
+    if strategy == "paragraph":
+        selected = read_selections(snapshot, plan)
+        executed_queries = []
+    else:
+        selected, executed_queries = staged_retrieval(snapshot, parse_queries(plan_reply.text))
     # AI 直接生成流程固定开启查阅工具，不读取右侧讨论区的开关状态。
     context = append_selected(build_context(snapshot, session, allow_tools=True), selected)
     started = perf_counter()
@@ -166,6 +228,8 @@ def run_case(name: str, config: api.APIConfig):
     elapsed = round(perf_counter() - started, 3)
     return {
         "case": name,
+        "strategy": strategy,
+        "executed_queries": executed_queries,
         "fixture": digest([asdict(snapshot), asdict(session), case.tools]),
         "planner": {"text": plan_reply.text, "usage": asdict(plan_reply.request.usage),
                     "estimate": plan_reply.request.estimated_total},
@@ -184,15 +248,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", action="append", choices=CASES, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--strategy", choices=("paragraph", "staged"), default="paragraph")
     args = parser.parse_args()
     config = api.get_config(api.DEFAULT_API_MODEL)
     args.output.mkdir(parents=True, exist_ok=False)
     run = {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain")),
            "started": datetime.now(timezone.utc).isoformat(), "cases": args.case,
-           "planner": "directory-and-paragraph-index", "tool_policy": "always_on"}
+           "planner": args.strategy, "tool_policy": "always_on"}
     print(run, flush=True)
     for name in args.case:
-        record = {"run": run, **run_case(name, config)}
+        record = {"run": run, **run_case(name, config, args.strategy)}
         path = args.output / f"{name}.json"
         path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(name, "planned", len(record["selected"]), "selected", flush=True)
