@@ -166,6 +166,7 @@ class NovelWorkspace(QWidget):
         self.revision_panel.access_decided.connect(self._decide_access)
         self.revision_panel.preview_requested.connect(self._preview_discussion)
         self.revision_panel.trace_requested.connect(self._review_discussion)
+        self.status.state_clicked.connect(self._review_discussion)
         self.chat_runner.progress.connect(self._discussion_progress)
         for runner in (self.runner, self.chat_runner):
             runner.task_started.connect(self._sync_controls)

@@ -67,6 +67,7 @@ class ElidedStatusLabel(QLabel):
 
 class AppStatusBar(QWidget):
     cancel_requested = Signal()
+    state_clicked = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -91,6 +92,8 @@ class AppStatusBar(QWidget):
         self._task_notice: tuple[str, str] | None = None
 
         self._state = IconLabel("空闲", "dot", theme.INK_400, 14)
+        self._state._text.setCursor(Qt.PointingHandCursor)
+        self._state._text.mousePressEvent = self._state_mouse_press
         layout.addWidget(self._state)
 
         self._sep = vline()
@@ -124,6 +127,12 @@ class AppStatusBar(QWidget):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._tick)
         self._started_at = 0.0
+
+    def _state_mouse_press(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self.state_clicked.emit()
+        else:
+            event.ignore()
 
     def start_task(self, channel: str, key: object, describe: Callable[[], TaskText]) -> None:
         """List a task under its channel; ``key`` tells later updates which task they are for."""
