@@ -179,6 +179,14 @@ main()
 
 **验收约定**　保持产品路径、历史选择和查阅开关不变。固定原失败题与一条独立多行选段，各做两对交替真实调用。必须正确回答人物和动作、原文逐字保留并标明当时来源、每题只请求一次。缺失或重复引用标识均不能通过。非目标问题离线逐条核对请求一致。限制为每次相对现有摘录增加不超过 200 输入 Token，保留原有相对完整历史节省至少 30% 的目标。模型原始输出、最终展示和用量分开查验。
 
+**定向复验**　[7b75acf 的八份对照记录](../../artifacts/novel-context/7b75acf/quote)使用 `gpt-6.2-sol`。原摘录和[本地回填](../../tools/novel_context_eval/anchored_quote.py)均为 4/4。回填版四次均收到唯一的独立占位行，程序从上轮结构化记录取出完整选段与当时出处。原始答复见 `answer`，最终文本见 `rendered_answer`，均未经过聊天框 Markdown 渲染。记录省略重复的顶层消息副本，可查看 `trace.messages`。占位符异常或回复截断时保留模型原始回复并将该次标为不完整。
+
+每次增加 49 个输入 Token，未另调模型。原摘录合计 27,540，回填合计 27,537，差异不足以证明额外节省。相对先前同输入的完整历史，[称呼题](../../artifacts/novel-context/bf5f719/main)总量减少约 54.9%，[多行旧稿题](../../artifacts/novel-context/6b58331/quote)减少约 48.8%。节省主要来自摘录。原方案本次也准确复述，无法推断总体正确率提高。选用本地回填作为后续实验基线，暂不接入产品。仅覆盖明确索取上轮选段原话且来源有效的情况，不能保证任意久远的引用、部分选段或自由表达都能识别。
+
+```powershell
+.\venv\Scripts\python.exe -m tools.novel_context_eval.run --live --compare-quote --case followup --case quote-lines --repeat 2 --input-budget 12000 --output .\quality_runs\novel-context\quote-new
+```
+
 ## 1. 代码入口
 
 | 要改的内容 | 位置 |
