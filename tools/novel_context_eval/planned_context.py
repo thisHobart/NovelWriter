@@ -147,7 +147,7 @@ def append_selected(context: DiscussionContext, selected) -> DiscussionContext:
         additions.append(f"【{source.label}】\n{text}\n【材料用途】{reason}")
     user = context.messages[-1]
     messages = (*context.messages[:-1], replace(user, content=user.content + "\n\n" + "\n\n".join(additions)))
-    return replace(context, messages=messages, allow_tools=False)
+    return replace(context, messages=messages, allow_tools=True)
 
 
 def run_case(name: str, config: api.APIConfig):
@@ -156,7 +156,7 @@ def run_case(name: str, config: api.APIConfig):
     plan_reply = text_model.complete(config, planner_messages(snapshot, session), CancelToken())
     plan = parse_plan(plan_reply.text)
     selected = read_selections(snapshot, plan)
-    context = append_selected(build_context(snapshot, session, allow_tools=False), selected)
+    context = append_selected(build_context(snapshot, session, allow_tools=True), selected)
     started = perf_counter()
     result = discussion.discuss(config, context, CancelToken())
     elapsed = round(perf_counter() - started, 3)
