@@ -5,8 +5,10 @@ import sys
 import pytest
 
 from core.common.api_providers import APIConfig
+from core.common.cancellation import CancelToken
 from core.generation import discussion, text_model
 from core.generation.discussion_context import build_context
+from core.generation.discussion_tools import run_tool
 from core.generation.novel import DiscussionRound, DiscussionTrace, ToolExchange, Usage
 from tools.novel_context_eval import run
 from tools.novel_context_eval.cases import CASES, prepare
@@ -41,6 +43,19 @@ def test_visibility_and_control_groups():
     sizes = [run.run_case("history-" + k)["history_chars"] for k in ("short", "long", "pressure")]
     assert sizes[0] < sizes[1] < sizes[2]
     assert run.run_case("local-long")["fixture"] != run.run_case("local-full")["fixture"]
+
+
+def test_lookup_variants():
+    snapshot, session = prepare(CASES["chain-paged"])
+    assert "榆九" not in "".join(m.content for m in build_context(snapshot, session, allow_tools=True).messages)
+    first = run_tool(snapshot, "search_work", {"query": "丙七"}, CancelToken())
+    assert first.data["next_offset"] == 20 and not any(s.chapter == 23 for s in first.sources)
+    second = run_tool(snapshot, "search_work", {"query": "丙七", "offset": 20}, CancelToken())
+    assert any(s.chapter == 23 and s.first_line == 3 for s in second.sources)
+    short, long = [prepare(CASES[name])[0].document("chapters", 80).text
+                   for name in ("exception", "exception-long")]
+    assert long.startswith(short) and len(long) > 25000
+    assert run.run_case("exception-long")["evidence"] == run.run_case("exception")["evidence"]
 
 
 def test_pressure_is_per_attempt_and_includes_tools():

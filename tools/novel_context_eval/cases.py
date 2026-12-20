@@ -1,6 +1,6 @@
 """固定虚构输入。评审用的答案和证据清单不传给模型。"""
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from core.generation.discussion_context import DiscussionSnapshot
 from core.generation.novel import Conversation, DiscussionSource, DiscussionTurn, Message, Novel
@@ -20,6 +20,7 @@ class Case:
     followup: bool = False
     exchanges: tuple[tuple[int, str, str], ...] = ()
     past_selection: tuple[DiscussionSource, str] | None = None
+    paged_ads: bool = False
 
 
 LINE = "“这回你自己签。”沈青把印泥推回去。"
@@ -83,6 +84,9 @@ CASES = {
         tools=False),
 }
 
+CASES["chain-paged"] = replace(CASES["chain"], paged_ads=True)
+CASES["exception-long"] = replace(CASES["exception"], long_page=True)
+
 # 额外填充的搬运段落只用于模拟篇幅，不用于评价文学质量。
 DETAILS = {
     5: ("拜师那晚，沈青和阿满约好，从今以后各签各的名字。", "铜牌背面刻着丙七，凭这号码查领取簿。"),
@@ -125,6 +129,9 @@ def _conversation(turns: int) -> Conversation:
 def prepare(case: Case) -> tuple[DiscussionSnapshot, Conversation]:
     saved = Novel(chapters={n: _chapter(n, 500 if case.long_page and n == 80 else 40)
                             for n in range(1, 101)})
+    if case.paged_ads:
+        for n in range(6, 23):
+            saved.chapters[n] += f"\n旧报第{n}期：丙七号客栈招工。\n第{n}期广告：丙七号客栈有空房。"
     saved.parameters.update(novel_title="河岸交接簿", idea="一对师徒在渡口值夜。")
     saved.texts.update(
         world="## 值班规程\n须由本人签字，原则上禁止代签。\n唯一例外是本人昏迷且有两名见证人同时在场。",
