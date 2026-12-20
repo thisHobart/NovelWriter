@@ -14,6 +14,7 @@ STAGES = {
     "chapters": "正文创作",
 }
 MATERIALS = ("world", "characters", "structure", "scenes")
+SOURCE_LABELS = {**STAGES, "prose_style": "正文文笔风格"}
 PARAMETERS = {
     "idea": "创作想法及要求",
     "novel_title": "作品标题",
@@ -22,6 +23,18 @@ PARAMETERS = {
     "theme": "主题",
     "tone": "基调",
 }
+
+# 文笔目标独立于六个通用参数。正文生成直接使用，讨论按需查阅。
+DEFAULT_PROSE_STYLE = """语言风格 · 措辞自然准确，多用具体动词，少堆形容词。
+句式结构 · 长短句交替，紧张处收短，回忆时舒展。
+描写方式 · 写视角人物此刻留意的声音、动作和物件。
+情绪表达 · 让停顿、下意识的动作和选择透露情绪。
+对话风格 · 保留各人的口吻，让关系和处境影响措辞。
+叙述节奏 · 细写关键抉择，略写重复过程，给转折留足篇幅。
+修辞偏好 · 比喻取自人物熟悉的事物，避免意象堆叠。
+段落习惯 · 换人说话或动作重心转移时分段，避免逐句换行。
+禁用表达 · 不套用“时间仿佛静止了”“命运的齿轮开始转动”。
+AI 痕迹控制 · 不复述对白含义，不逐段点评，不在章末强行升华。"""
 
 
 def defaults() -> dict[str, str]:
@@ -49,7 +62,7 @@ class DiscussionSource:
 
     @property
     def label(self) -> str:
-        label = STAGES[self.stage]
+        label = SOURCE_LABELS[self.stage]
         if self.chapter is not None:
             chapter = f"第 {self.chapter} 章"
             label = chapter + "正文" if self.stage == "chapters" else f"{label} · {chapter}"
@@ -149,6 +162,15 @@ class DiscussionRound:
 
 
 @dataclass(frozen=True)
+class DiscussionAccess:
+    """查阅申请的处理结果。允许后，仅系统消息和工具定义发生变化。"""
+
+    decision: str
+    system: str = ""
+    tools: str = "[]"
+
+
+@dataclass(frozen=True)
 class DiscussionTrace:
     messages: tuple[Message, ...]
     provider: str
@@ -157,6 +179,7 @@ class DiscussionTrace:
     options: str
     rounds: tuple[DiscussionRound, ...]
     attempted: int
+    access: DiscussionAccess | None = None
 
     def usage_label(self) -> str:
         actual = [r.usage.actual for r in self.rounds if r.usage.actual is not None]
@@ -184,6 +207,12 @@ class Novel:
     total_tokens: int = 0
     missing_usage: int = 0
     last_discussion: DiscussionTrace | None = None
+    prose_style: str = DEFAULT_PROSE_STYLE
+    prose_style_enabled: bool = True
+
+    @property
+    def active_prose_style(self) -> str:
+        return self.prose_style if self.prose_style_enabled else ""
 
     def affected_by_edits(self, saved: Novel) -> list[str]:
         """只在保存时提示已有下游材料，不修改它们或创建状态记录。"""
@@ -193,7 +222,9 @@ class Novel:
             if earlier_edit and self.texts[key].strip():
                 affected.append(STAGES[key])
             earlier_edit |= self.texts[key] != saved.texts[key]
-        if earlier_edit and any(text.strip() for text in self.chapters.values()):
+        if (earlier_edit or self.active_prose_style != saved.active_prose_style) and any(
+            text.strip() for text in self.chapters.values()
+        ):
             affected.append(STAGES["chapters"])
         elif self.chapters:
             last = max(self.chapters)
@@ -214,8 +245,10 @@ class Novel:
         else:
             self.total_tokens += actual
 
-    def record_discussion(self, trace: DiscussionTrace, *, complete: bool) -> None:
-        for reply in trace.rounds:
+    def record_discussion(self, trace: DiscussionTrace, *, complete: bool,
+                          counted_rounds: int = 0) -> None:
+        # 在等待作者决定前，首个请求的实测或缺失用量已经计入作品。
+        for reply in trace.rounds[counted_rounds:]:
             self._count_usage(reply.usage)
         self.missing_usage += trace.attempted - len(trace.rounds)
         if complete:

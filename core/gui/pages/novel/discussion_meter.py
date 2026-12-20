@@ -50,11 +50,12 @@ class DiscussionMeter(QWidget):
             detail += f"有 {missing:,} 次请求缺少实测用量。"
         self.usage.setToolTip(detail)
 
-    def set_capacity(self, estimated: int) -> None:
+    def set_capacity(self, estimated: int, *, awaiting_access: bool = False) -> None:
         limit = DEFAULT_DISCUSSION_CONTEXT_TOKENS
         fraction = estimated / limit
         self.capacity.setText(f"约 {estimated:,} / {limit // 1000}K")
-        detail = (f"当前会话下次首请求的输入估算，占默认上下文的 {fraction:.1%}。"
+        scope = "允许本轮查阅后首个请求" if awaiting_access else "当前会话下次首请求"
+        detail = (f"{scope}的输入估算，占默认上下文的 {fraction:.1%}。"
                   f"输入和输出共享 {limit:,} Token。")
         self.capacity.setToolTip(detail)
         self.ring.setToolTip(detail)

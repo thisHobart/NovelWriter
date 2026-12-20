@@ -13,8 +13,9 @@
 |---|---|---|
 | 第一阶段 · 跑通六阶段 MVP | 已完成 | 六阶段工作区、生成保存、讨论和旧作品兼容已通过回归 |
 | 第二阶段 · 逐项验证成稿效果 | 已完成 | 六类作品材料已完成对应验证 |
-| 第三阶段 · 按证据决定后续能力 | 进行中 | 0.2.0 讨论上下文已接入。0.3.0 直接生成上下文仍在实验，正式入口沿用单次请求 |
-| 1.x · 小说创作与剧情演化 | 设计中 | 从讨论按需查阅到故事结构重组，逐版验证 |
+| 第三阶段 · 按证据决定后续能力 | 已完成 | 0.2.0 讨论上下文已接入。0.3.0 直接生成实验与 0.3.1 修复已完成。当前正式生成入口沿用单次请求 |
+| 1.0.0 · AI 讨论按需申请查阅 | 已实现 | [本轮选择与验证](#100-按需申请查阅)覆盖直接回答、授权继续、有限回答和取消 |
+| 1.1.0～1.8.0 · 剧情演化 | 设计中 | 下一项为章节动态管理，后续按功能版本验证 |
 
 讨论上下文已完成历史会话压缩、逐字引用回填、工具调用停止策略和跨章节检索验证。下文 P0、P1 是讨论实验方案的编号。P0 已接入正式讨论，P1 工具结果去重仅保留实验记录。
 
@@ -227,13 +228,39 @@ P0 已接入正式右侧讨论，P1 没有进入产品路径。正式回归覆�
 
 [实验性材料规划](../../tools/novel_context_eval/planned_context.py)提供段落选择和分阶段检索两种策略，复用讨论上下文构建与调用流程，使用独立的直接生成工具策略。该实验可验证材料选取，尚不能证明正式写作入口的成稿效果。
 
-按[直接生成需求](requirements.md#5-030-ai-直接生成上下文工程)验证成稿时，以当前 [build_messages](../../core/generation/writing.py) 为基线。固定任务、作品和模型，另留未参与调优的作品复核。候选流程须开启工具、排除讨论历史，并验证右侧开关不影响输入。核对查阅词、程序取回的原文及位置、最终输入、成稿、请求次数与用量。工具失败、证据不足、取消和截断分别记录，不能据此判定通过。正式接入另行决定。
+0.3.0 阶段实验已完成，当前正式入口仍使用 [build_messages](../../core/generation/writing.py)。按[直接生成需求](requirements.md#5-030-ai-直接生成上下文工程)复核成稿时，固定任务、作品和模型，另留未参与调优的作品复核。候选流程须开启工具、排除讨论历史，并验证右侧开关不影响输入。核对查阅词、程序取回的原文及位置、最终输入、成稿、请求次数与用量。工具失败、证据不足、取消和截断分别记录，不能据此判定通过。
 
 0.3.x 回归重点包括 [Markdown 选区复制](../../tests/novel/test_ui_smoke.py)。复跑下列用例，再核对材料保存重开和正文纯文本粘贴。历史通过数只反映当次运行。
 
 ```powershell
-.\venv\Scripts\python.exe -m pytest tests/novel/test_ui_smoke.py::test_copy_reply_markdown_into_material -q
+.\venv\Scripts\python.exe -m pytest tests/novel/test_ui_smoke.py -k "copy_reply or partial_bold" -q
 ```
+
+### 1.0.0 按需申请查阅
+
+按[需求](requirements.md#100-ai-讨论按需申请查阅)、[界面](interaction.md#100-在讨论中决定是否查阅)和[接口](interfaces.md#100-讨论申请与继续)复跑。以下用例使用内存服务与真实 Qt 控件，无需连接外部模型。
+
+```powershell
+.\venv\Scripts\python.exe -m pytest tests/novel/test_discussion.py tests/novel/test_ui_smoke.py tests/novel/test_context_eval.py -q
+```
+
+- [讨论协议](../../tests/novel/test_discussion.py)核对首个请求不带工具，申请错误、未授权调用与重复申请均不能启动查阅。授权后检查原始输入、逐次响应、工具结果、实际来源和累计用量。检查引用回填与旧记录重开。
+- [工作区](../../tests/novel/test_ui_smoke.py)在第 6 章询问第 5 章的铜牌。收到申请后把第 5 章改成钥匙并切页，允许时应读取原铜牌，拒绝或取消时服务仅收到一次请求。核对重复点击、等待时保存、跨作品失效、服务异常和下一轮开关。
+- [上下文实验](../../tools/novel_context_eval/run.py)在关闭工具的对照组遇到申请时使用有限回答，不能自行授权。回放已授权讨论时从第二个请求起切换系统消息和工具定义。
+
+**2026-12-20 回归记录**　Windows、Python 3.11.9、PySide6 6.11.2、OpenAI SDK 2.3.0、pytest 9.1.1。全量测试通过 842 项，其中小说模块 173 项。覆盖加粗选段复制、材料保存重开及正文纯文本粘贴。
+
+另用 Qt 工作区和 SDK 内存服务验证铜牌样例。提出申请、授权后查阅、接收工具结果、保存重开后追问，四次请求携带的工具定义数依次为 0、6、6、0。等待时改稿不影响查得的原文。另测在授权后的服务请求中停止等待，有限回答仍可回看，已返回用量与缺失次数在重开后保持一致。真实模型是否稳定识别资料缺口、是否按约定返回申请，仍需按所选模型核对。
+
+PyInstaller 6.22.3 在独立目录生成 `dist/novel-1.0.0/NovelWriter.exe`。已核对新增讨论模块、三个工作区入口和七份资源，未发现本地作品、服务配置或密钥文件。构建仍提示缺少 `tzdata` 和 `importlib_resources.trees` 两项隐藏导入。独立桌面实测主窗响应并正常退出，未使用打包版联网调用模型。
+
+### 正文文笔风格（手动定义）
+
+开关回归覆盖关闭后保存重开、重新启用、正文请求、工具定义与执行、等待授权期间撤销文风权限，以及其他材料仍可读取。用 `pytest tests/novel -k "style or invalid_project"` 复跑。
+
+默认目标在 [novel.py](../../core/generation/novel.py) 的 `DEFAULT_PROSE_STYLE`，编辑与恢复默认见 [parameters_page.py](../../core/gui/pages/novel/parameters_page.py)，正文输入见 [writing.py](../../core/generation/writing.py)。运行 `tests/novel` 和 `tests/common`，核对默认目标、自定义、清空、恢复与撤销、旧作读取、保存重开以及预览与实发一致性。模拟请求只验证文风要求的传递。
+
+讨论改写通过 [read_material](../../core/generation/discussion_tools.py) 查阅文风。[讨论测试](../../tests/novel/test_discussion.py)覆盖开关、授权后改稿、拒绝、取消、空文风、查错材料和来源持久化。[界面测试](../../tests/novel/test_ui_smoke.py)核对明确引用不会带出文风中未选取的部分。实际模型能否正确判断改写意图及遵守文风，需另行验证。
 
 ### 1.x 分版本验证计划（设计中）
 
@@ -241,7 +268,6 @@ P0 已接入正式右侧讨论，P1 没有进入产品路径。正式回归覆�
 
 | 版本 | 验证重点 |
 |---|---|
-| 1.0.0 | 模拟直接答复与查阅申请，覆盖允许、拒绝、取消和重复点击。核对授权前无工具、等待时改稿不改变快照、下一轮开关不变，问题与用量不重复记录 |
 | 1.1.0 | 在旧作副本追加、插入、移动、删除并重开。对照原规划、当前前文顺序、旧引用与历史请求，覆盖自由格式规划和章号复用 |
 | 1.2.0 | 预列应改和应保留的原文，分别核对前文铺垫、后文首次见面与结局揭晓。只分析时比对原稿 |
 | 1.3.0 | 分别验证整组放弃、部分采纳、手改后保存。重开核对新章与所选位置，拒绝相关规划修改时检查差异提示 |
@@ -264,6 +290,7 @@ P0 已接入正式右侧讨论，P1 没有进入产品路径。正式回归覆�
 | 参数与预设 | [parameters_page.py](../../core/gui/pages/novel/parameters_page.py)、[story_options.py](../../core/config/story_options.py) |
 | 材料 Markdown 直接显示、章号、纯文本正文和只读提示词 | [content_page.py](../../core/gui/pages/novel/content_page.py) |
 | 选段、会话、问题及回复 | [revision_panel.py](../../core/gui/pages/novel/revision_panel.py) |
+| 讨论查阅申请与响应校验 | [discussion_access.py](../../core/generation/discussion_access.py) |
 | 作品对象、默认值、保存影响提示与用量 | [novel.py](../../core/generation/novel.py) |
 | 新作品文件、旧作品读取 | [novel_store.py](../../core/generation/novel_store.py)、[legacy.py](../../core/generation/legacy.py) |
 | 生成输入检查与按章提取 | [writing.py](../../core/generation/writing.py) |

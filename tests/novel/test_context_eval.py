@@ -9,7 +9,7 @@ from core.common.cancellation import CancelToken
 from core.generation import discussion, text_model
 from core.generation.discussion_context import build_context
 from core.generation.discussion_tools import run_tool
-from core.generation.novel import DiscussionRound, DiscussionTrace, ToolExchange, Usage
+from core.generation.novel import DiscussionAccess, DiscussionRound, DiscussionTrace, Message, ToolExchange, Usage
 from tools.novel_context_eval import run
 from tools.novel_context_eval.cases import CASES, prepare
 
@@ -69,6 +69,33 @@ def test_pressure_is_per_attempt_and_includes_tools():
     assert run.pressure(80, 100, 100)["actual_band"] == "near"
     assert run.pressure(90, None, 100)["actual_band"] is None
     assert run.pressure(90, 120, None)["actual_band"] is None
+
+
+def test_capacity_replay_changes_system_and_tools_only_after_permission():
+    trace = DiscussionTrace((Message("system", "关闭"), Message("user", "原问题")), "demo", "test", "[]", "{}",
+                            (DiscussionRound(text="申请"), DiscussionRound(text="回答")), 2,
+                            DiscussionAccess("allowed", "已开启", '[{"name":"read_chapter"}]'))
+    first, followup = run.requests(trace, 100)
+    question = {"role": "user", "content": "原问题"}
+    assert first["estimated_input"] == run.estimate([{"role": "system", "content": "关闭"}, question], [], {})
+    assert followup["estimated_input"] == run.estimate(
+        [{"role": "system", "content": "已开启"}, question], [{"name": "read_chapter"}], {})
+
+
+def test_off_switch_experiment_uses_limited_answer_without_grant(monkeypatch):
+    from types import SimpleNamespace
+
+    async def respond(config, messages, token, tools):
+        assert not tools
+        text = json.dumps(dict(type="request_work_access", answer="已有资料未给出编号。",
+                               missing="铜牌编号", materials="第 5 章", reason="需要核对当时的描述。"))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text), finish_reason="stop")])
+
+    monkeypatch.setattr(text_model, "request_chat", respond)
+    config = APIConfig("hosted-llm", "https://test.invalid", "test", "private-key")
+    row = run.run_case("no-access", config=config)
+    assert row["state"] == "review" and "未给出编号" in row["answer"]
+    assert row["metrics"]["executed_calls"] == 0 and row["metrics"]["attempts"] == 1
 
 
 def test_run_case_default_budget_allows_override_and_explicit_none(monkeypatch):

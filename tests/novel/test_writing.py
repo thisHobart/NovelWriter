@@ -1,7 +1,7 @@
 """六阶段间只传递作者明确保留的原文。"""
 import pytest
 
-from core.generation.novel import MATERIALS, STAGES, Novel
+from core.generation.novel import DEFAULT_PROSE_STYLE, MATERIALS, STAGES, Novel
 from core.generation.writing import (
     build_messages,
     chapter_plan,
@@ -60,6 +60,35 @@ def test_parameters_are_manual_and_mandatory_material_is_checked_only_at_request
     assert "前文 ·" not in build_messages(book, "chapters", 1)[1].content
     with pytest.raises(ValueError, match="章号"):
         build_messages(book, "chapters", 0)
+
+
+def test_prose_style_is_only_for_chapter_generation(book):
+    from copy import deepcopy
+
+    from core.generation.discussion_context import DiscussionSnapshot, build_context
+
+    assert [line.partition(" · ")[0] for line in DEFAULT_PROSE_STYLE.splitlines()] == [
+        "语言风格", "句式结构", "描写方式", "情绪表达", "对话风格",
+        "叙述节奏", "修辞偏好", "段落习惯", "禁用表达", "AI 痕迹控制",
+    ]
+    saved = deepcopy(book)
+    original = build_messages(book, "chapters", 3)[1].content
+    assert original.count(DEFAULT_PROSE_STYLE) == 1
+    book.prose_style = "文风测试标记\n对白简短，留出沉默。"
+    assert book.affected_by_edits(saved) == ["正文创作"]
+    for stage in MATERIALS:
+        assert build_messages(book, stage) == build_messages(saved, stage)
+        assert DEFAULT_PROSE_STYLE not in build_messages(book, stage)[1].content
+    snapshot = DiscussionSnapshot.copy(book, saved, "parameters", None)
+    assert not snapshot.document("parameters").unsaved
+    for tools in (True, False):
+        context = build_context(snapshot, book.conversations[0], allow_tools=tools)
+        assert "文风测试标记" not in display_messages(context.messages)
+    message = build_messages(book, "chapters", 3)[1].content
+    assert message.count(book.prose_style) == 1 and DEFAULT_PROSE_STYLE not in message
+    assert message.index("第二章标记") < message.index(book.prose_style) < message.index("只写第 3 章")
+    book.prose_style = "  \n"
+    assert "正文文笔风格" not in build_messages(book, "chapters", 3)[1].content
 
 
 def test_author_edits_are_used_without_an_input_budget_or_rewriting_earlier_request(book):

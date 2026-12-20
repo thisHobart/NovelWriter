@@ -9,14 +9,22 @@ from dataclasses import dataclass, replace
 from core.common import api_providers as api
 from core.common.cancellation import CancelToken, GenerationCancelled
 from core.generation import text_model
-from core.generation.discussion_context import DiscussionContext
+from core.generation.discussion_access import AccessRequest, parse_access_request
+from core.generation.discussion_context import RULES, DiscussionContext, style_rules
 from core.generation.discussion_tools import (
     parse_arguments,
     run_tool,
     tool_specs,
     validate_arguments,
 )
-from core.generation.novel import DiscussionRound, DiscussionSource, DiscussionTrace, ToolExchange
+from core.generation.novel import (
+    DiscussionAccess,
+    DiscussionRound,
+    DiscussionSource,
+    DiscussionTrace,
+    Message,
+    ToolExchange,
+)
 from core.generation.writing import display_messages
 
 MAX_TOOL_ROUNDS = 8
@@ -92,6 +100,7 @@ class DiscussionResult:
     notice: str = ""
     error: str = ""
     cancelled: bool = False
+    access_request: AccessRequest | None = None
 
 
 async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelToken,
@@ -99,7 +108,7 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
     max_rounds = policy.max_rounds if policy.max_rounds is not None else MAX_TOOL_ROUNDS
     max_calls_per_round = (policy.max_calls_per_round if policy.max_calls_per_round is not None
                            else MAX_CALLS_PER_ROUND)
-    specs = tool_specs() if context.allow_tools else []
+    specs = tool_specs(context.snapshot) if context.allow_tools else []
     options = api.request_options(config.provider)
     messages = [{"role": m.role, "content": m.content} for m in context.messages]
     sources = dict.fromkeys(context.sources)
@@ -160,12 +169,24 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
                     "content_filter": "服务过滤了部分内容",
                     "length": "达到服务端长度上限，返回内容可能不完整",
                 }.get(reply.finish_reason, "")
+                request = (parse_access_request(reply.text, context, clean)
+                           if policy == DISCUSSION_TOOL_POLICY else None)
+                if request and notice:
+                    return finish(notice=notice)
+                if request and request.needs_style and context.snapshot.prose_style is None:
+                    return finish(text=request.answer, notice="正文文笔风格已关闭，未发起查阅。")
+                if request and specs:
+                    return finish(error="本轮已允许查阅，模型仍要求授权。请检查请求记录。")
+                answer = request.answer if request else reply.text
                 if context.historical_quote:
-                    rendered = None if notice else context.historical_quote.render(reply.text)
+                    rendered = None if notice else context.historical_quote.render(answer)
                     if rendered is None:
                         return finish(notice=notice or "未能回填上轮选段，请在请求记录中核对原始回复")
-                    return finish(text=rendered)
-                return finish(text=reply.text, notice=notice)
+                    answer = rendered
+                if request:
+                    request.answer = answer
+                    return replace(finish(), access_request=request)
+                return finish(text=answer, notice=notice)
             if round_number > max_rounds:
                 raise ValueError("已达到作品查阅轮数上限，模型仍未给出文字回复")
 
@@ -224,11 +245,58 @@ def discuss(config: api.APIConfig, context: DiscussionContext, token: CancelToke
     return asyncio.run(_run(config, context, token, progress, policy))
 
 
+def resolve_without_tools(first: DiscussionResult, *, cancel: bool) -> DiscussionResult:
+    """拒绝时已有限定范围的答复。两种选择都不再请求服务。"""
+    if first.access_request is None:
+        raise ValueError("本轮没有待处理的查阅申请")
+    first.access_request.take_context()
+    access = DiscussionAccess("cancelled" if cancel else "declined")
+    return DiscussionResult(replace(first.trace, access=access), first.sources,
+                            text="" if cancel else first.access_request.limited_answer, cancelled=cancel)
+
+
+def context_with_permission(context: DiscussionContext) -> DiscussionContext:
+    """从发送时的消息构建授权后的输入，供容量估算和实际发送共用。"""
+    system = RULES + (
+        "作者已允许本轮查阅。请用只读工具从提问时的作品中查证缺少的依据，"
+        "结合已提供的资料回答原问题，标明实际来源。无需再次申请。"
+    ) + style_rules(context.snapshot, allow_tools=True)
+    return replace(context, messages=(Message("system", system), *context.messages[1:]), allow_tools=True)
+
+
+def continue_with_tools(
+    config: api.APIConfig, first: DiscussionResult, token: CancelToken,
+    progress: Callable[[str, float], None] = lambda *_: None,
+) -> DiscussionResult:
+    """仅在作者允许后调用。复用原始材料、引用和历史，不重读编辑区或加入临时答复。"""
+    if (first.access_request is None or config.provider != first.trace.provider
+            or config.model != first.trace.model):
+        raise ValueError("查阅申请与本轮讨论不符")
+    granted = context_with_permission(first.access_request.take_context())
+    result = discuss(config, granted, token, progress)
+    trace = replace(first.trace, rounds=first.trace.rounds + result.trace.rounds,
+                    attempted=first.trace.attempted + result.trace.attempted,
+                    access=DiscussionAccess("allowed", granted.messages[0].content, result.trace.tools))
+    if result.text and not result.notice:
+        # 只核对模型明确申请的材料，不靠作者问题里的关键词猜测意图。
+        needs_style = first.access_request.needs_style
+        read_style = any(call.executed and call.name == "read_material"
+                         and parse_arguments(call.arguments)["stage"] == "prose_style"
+                         for reply in result.trace.rounds for call in reply.calls)
+        if needs_style and not read_style:
+            return DiscussionResult(trace, first.sources, text=first.access_request.limited_answer,
+                                    notice="本轮未读取到申请的正文文笔风格，已保留原有回答。")
+        if not read_style and not set(result.sources).difference(first.sources):
+            return DiscussionResult(trace, first.sources, text=first.access_request.limited_answer,
+                                    notice="本轮没有取得新的原文依据，已保留原有资料支持的回答。")
+    return replace(result, trace=trace)
+
+
 def preview_text(context: DiscussionContext) -> str:
     text = display_messages(context.messages)
     if not context.allow_tools:
-        return text + "\n\n── 作品查阅工具已关闭 ──"
-    return text + "\n\n── 随请求发送的只读工具 ──\n" + _json(tool_specs(), indent=2)
+        return text + "\n\n── 作品查阅工具已关闭 ──\n若缺少依据，AI 可申请本轮查阅，允许前不提供工具。"
+    return text + "\n\n── 随请求发送的只读工具 ──\n" + _json(tool_specs(context.snapshot), indent=2)
 
 
 def trace_text(trace: DiscussionTrace) -> str:
@@ -237,6 +305,8 @@ def trace_text(trace: DiscussionTrace) -> str:
     tools = json.loads(trace.tools)
     if tools:
         parts.append("── 每次请求的工具定义 ──\n" + _json(tools, indent=2))
+    elif trace.access:
+        parts.append("── 首次请求未提供查阅工具 ──")
     if json.loads(trace.options):
         parts.append("── 每次请求的服务选项 ──\n" + trace.options)
     for number, reply in enumerate(trace.rounds, 1):
@@ -257,6 +327,15 @@ def trace_text(trace: DiscussionTrace) -> str:
         elif reply.text:
             detail += "\n" + reply.text
         parts.append(detail)
+        if number == 1 and trace.access:
+            access = trace.access
+            if access.decision == "allowed":
+                parts.append("── 作者允许本轮查阅 ──\n后续请求沿用首次的问题、引用和材料，替换系统消息并提供工具。"
+                             "\n\n" + access.system + "\n\n" + _json(json.loads(access.tools), indent=2))
+            elif access.decision == "declined":
+                parts.append("── 作者选择仅依据现有资料回答，未追加请求 ──")
+            else:
+                parts.append("── 作者取消本轮，未追加请求 ──")
     if trace.attempted > len(trace.rounds):
         parts.append(f"── 第 {trace.attempted} 次请求未取得可记录响应 ──")
     return "\n\n".join(parts)

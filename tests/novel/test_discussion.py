@@ -351,3 +351,295 @@ def test_loop_limit_and_cancel_before_followup(monkeypatch):
 
     result = discussion.discuss(CONFIG, context, token, cancel_after_read)
     assert result.cancelled and len(requests) == 1 and result.trace.rounds[0].calls[0].executed
+
+
+ACCESS = json.dumps({
+    "type": "request_work_access", "answer": "她走回了渡口。", "missing": "能否退票",
+    "materials": "世界设定", "reason": "需核对退票规则。",
+}, ensure_ascii=False)
+
+
+def _without_tools(books):
+    saved, edit = books
+    session = Conversation(draft="在这里能退票吗？", quote="正文创作\n灯亮了。")
+    return build_context(DiscussionSnapshot.copy(edit, saved, "chapters", 1), session, allow_tools=False)
+
+
+def test_authorized_lookup_uses_original_context_and_trace(books, monkeypatch, tmp_path):
+    _, book = books
+    context = _without_tools(books)
+    requests = _server(monkeypatch, [
+        _answer(ACCESS, usage={"total_tokens": 11}),
+        _answer(calls=(("lookup", "read_material", '{"stage":"world"}'),)),
+        _answer("可以，只有渡口能退票。", usage={"total_tokens": 27}),
+    ])
+    first = discussion.discuss(CONFIG, context, CancelToken())
+    assert first.access_request.materials == "世界设定" and not first.text
+    assert len(requests) == 1 and "tools" not in requests[0]
+    assert "request_work_access" in requests[0]["messages"][0]["content"]
+    assert "只有渡口能退票。" not in str(requests[0])
+    book.record_discussion(first.trace, complete=False)
+    book.texts["world"] = "发送后改为不能退票。"
+    book.chapters[1] = "发送后改稿。"
+    final = discussion.continue_with_tools(CONFIG, first, CancelToken())
+    with pytest.raises(ValueError, match="已处理"):
+        discussion.continue_with_tools(CONFIG, first, CancelToken())
+    assert final.text == "可以，只有渡口能退票。" and not final.access_request
+    assert len(requests) == 3 and final.trace.attempted == 3
+    assert final.trace.messages == context.messages and final.trace.tools == "[]"
+    assert final.trace.access.decision == "allowed"
+    assert requests[1]["messages"][0]["content"] == final.trace.access.system
+    assert requests[1]["messages"][1:] == requests[0]["messages"][1:]
+    assert requests[1]["tools"] == requests[2]["tools"] == json.loads(final.trace.access.tools)
+    assert "request_work_access" not in str(requests[1:])
+    assert "只有渡口能退票。" in requests[2]["messages"][-1]["content"]
+    assert "发送后" not in str(requests)
+    assert set(final.sources) == {*context.sources, DiscussionSource("world", None, 1, 1)}
+    book.record_discussion(final.trace, complete=True, counted_rounds=1)
+    assert book.total_tokens == 38 and book.missing_usage == 1
+    project = ProjectFile.new(tmp_path)
+    project.save(book)
+    _, reopened = ProjectFile.open(tmp_path)
+    assert reopened == book
+    text = discussion.trace_text(reopened.last_discussion)
+    assert text.index("首次请求未提供") < text.index("作者允许本轮查阅") < text.index("tool_call_id=lookup")
+    assert CONFIG.api_key not in text and CONFIG.base_url not in text
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_local_access_decisions_do_not_request_again(books, monkeypatch, tmp_path, cancel):
+    _, book = books
+    requests = _server(monkeypatch, [_answer("```json\n" + ACCESS + "\n```")])
+    first = discussion.discuss(CONFIG, _without_tools(books), CancelToken())
+    book.record_discussion(first.trace, complete=False)
+    final = discussion.resolve_without_tools(first, cancel=cancel)
+    book.record_discussion(final.trace, complete=not cancel, counted_rounds=1)
+    assert final.cancelled == cancel and not final.access_request
+    assert final.trace.attempted == len(requests) == 1 and "tools" not in requests[0]
+    assert book.missing_usage == 1 and book.total_tokens == 0
+    if cancel:
+        assert not final.text and book.last_discussion is None
+    else:
+        assert "她走回了渡口" in final.text and "能否退票" in final.text
+        assert "request_work_access" not in final.text and "建议查阅" not in final.text
+        assert book.last_discussion.access.decision == "declined"
+        project = ProjectFile.new(tmp_path)
+        project.save(book)
+        assert ProjectFile.open(tmp_path)[1] == book
+    with pytest.raises(ValueError):
+        discussion.resolve_without_tools(final, cancel=False)
+    with pytest.raises(ValueError, match="已处理"):
+        discussion.continue_with_tools(CONFIG, first, CancelToken())
+
+
+@pytest.mark.parametrize("text", [
+    '{"type":"request_work_access","answer":"不清楚"}',
+    ACCESS.replace("世界设定", "  "),
+    ACCESS.replace('"世界设定"', '["世界设定"]'),
+    ACCESS.replace('{"type":', '{"type":"anything","type":'),
+    ACCESS[:-2],
+    ACCESS[:-1] + ',"allowed":true}',
+])
+def test_bad_access_response_cannot_authorize(books, monkeypatch, text):
+    requests = _server(monkeypatch, [_answer(text, usage={"total_tokens": 9})])
+    result = discussion.discuss(CONFIG, _without_tools(books), CancelToken())
+    assert result.error and not result.text and result.access_request is None
+    assert len(requests) == 1 and "tools" not in requests[0]
+    assert result.trace.rounds[0].usage.actual == 9
+
+
+def test_tool_call_before_decision_never_reads(books, monkeypatch):
+    monkeypatch.setattr(discussion, "run_tool", lambda *_: pytest.fail("unexpected read"))
+    requests = _server(monkeypatch, [_answer(calls=(("bad", "read_chapter", '{"chapter":2}'),))])
+    result = discussion.discuss(CONFIG, _without_tools(books), CancelToken())
+    assert len(requests) == 1 and not result.access_request and "已关闭" in result.error
+    assert not result.trace.rounds[0].calls[0].executed
+
+
+@pytest.mark.parametrize("finish", ["length", "content_filter"])
+def test_incomplete_response_cannot_ask_for_access(books, monkeypatch, finish):
+    data = _answer(ACCESS).json()
+    data["choices"][0]["finish_reason"] = finish
+    requests = _server(monkeypatch, [httpx.Response(200, json=data)])
+    result = discussion.discuss(CONFIG, _without_tools(books), CancelToken())
+    assert result.notice and not result.text and not result.access_request
+    assert len(requests) == 1 and "tools" not in requests[0]
+
+
+def test_claim_of_lookup_without_a_read_keeps_limited_answer(books, monkeypatch):
+    requests = _server(monkeypatch, [_answer(ACCESS), _answer("已核实，不能退票。")])
+    first = discussion.discuss(CONFIG, _without_tools(books), CancelToken())
+    final = discussion.continue_with_tools(CONFIG, first, CancelToken())
+    assert len(requests) == 2 and "没有取得新的原文依据" in final.notice
+    assert "已核实" not in final.text and final.text == first.access_request.limited_answer
+    assert final.trace.rounds[-1].text == "已核实，不能退票。"
+
+
+def test_access_cannot_repeat_or_survive_interruption(books, monkeypatch):
+    context = _without_tools(books)
+    requests = _server(monkeypatch, [_answer(ACCESS), _answer(ACCESS)])
+    first = discussion.discuss(CONFIG, context, CancelToken())
+    result = discussion.continue_with_tools(CONFIG, first, CancelToken())
+    assert len(requests) == 2 and not result.access_request and result.error
+    assert result.trace.attempted == 2
+    with pytest.raises(ValueError):
+        discussion.continue_with_tools(CONFIG, result, CancelToken())
+    requests.clear()
+    first = discussion.discuss(CONFIG, context, CancelToken())
+    token = CancelToken()
+    token.cancel()
+    stopped = discussion.continue_with_tools(CONFIG, first, token)
+    assert stopped.cancelled and not stopped.access_request
+    assert len(requests) == stopped.trace.attempted == 1
+
+
+def test_history_quote_can_be_rendered_without_authorizing(books, monkeypatch):
+    from core.generation.discussion_quote import QUOTE_PLACEHOLDER
+
+    saved, edit = books
+    source = DiscussionSource("chapters", 1, 3, 3)
+    quote = source.label + "\n灯灭了。"
+    session = Conversation(
+        messages=[Message("user", "这里呢？"), Message("assistant", "可以。")],
+        turns=[DiscussionTurn(0, "chapters", 1, quote, quote_source=source)],
+        draft="逐字贴出上轮选段，并核对退票规则。",
+    )
+    context = build_context(DiscussionSnapshot.copy(edit, saved, "chapters", 2), session, allow_tools=False)
+    raw = json.dumps({**json.loads(ACCESS), "answer": "原文如下。\n" + QUOTE_PLACEHOLDER})
+    requests = _server(monkeypatch, [_answer(raw)])
+    first = discussion.discuss(CONFIG, context, CancelToken())
+    result = discussion.resolve_without_tools(first, cancel=False)
+    assert len(requests) == 1 and result.trace.rounds[0].text == raw
+    assert "灯灭了。" in result.text and "灯亮了。" not in result.text and QUOTE_PLACEHOLDER not in result.text
+
+
+def test_legacy_discussion_without_access_and_inconsistent_decision(books, monkeypatch, tmp_path):
+    _, book = books
+    _server(monkeypatch, [_answer("直接回答。")])
+    result = discussion.discuss(CONFIG, _without_tools(books), CancelToken())
+    book.record_discussion(result.trace, complete=True)
+    ProjectFile.new(tmp_path).save(book)
+    path = tmp_path / FILENAME
+    data = json.loads(path.read_bytes())
+    data["last_discussion"].pop("access")
+    path.write_bytes(json.dumps(data).encode())
+    assert ProjectFile.open(tmp_path)[1] == book
+    data["last_discussion"]["access"] = {"decision": "allowed", "system": "确认", "tools": "[{}]"}
+    path.write_bytes(json.dumps(data).encode())
+    with pytest.raises(ValueError, match="查阅授权"):
+        ProjectFile.open(tmp_path)
+
+
+def test_style_directory_never_exposes_style_text_or_titles(books):
+    saved, edit = books
+    edit.prose_style = "# 私有文风标题\n第 7 章 独特措辞\n用旧船的气味写时间。"
+    snap = DiscussionSnapshot.copy(edit, saved, "parameters", None)
+    edit.prose_style = "发送后改稿"
+    for enabled in (False, True):
+        ctx = build_context(snap, Conversation(draft="人物动机合理吗？"), allow_tools=enabled)
+        assert "prose_style · 正文文笔风格（未保存） · 已设置" in ctx.messages[-1].content
+        assert all(s not in str(ctx.messages) for s in ("私有文风标题", "独特措辞", "旧船的气味"))
+        assert not any(source.stage == "prose_style" for source in ctx.sources)
+    assert not run_tool(snap, "search_work", {"query": "独特措辞"}, CancelToken()).sources
+    for name, args in (("read_passage", {"first_line": 1, "last_line": 1}), ("search_work", {"query": "独特"})):
+        with pytest.raises(ValueError):
+            run_tool(snap, name, {"stage": "prose_style", **args}, CancelToken())
+    actual = run_tool(snap, "read_material", {"stage": "prose_style"}, CancelToken())
+    assert actual.sources == (DiscussionSource("prose_style", None, 1, 3, True),)
+    assert "旧船的气味" in actual.data["passages"][0]["text"]
+    assert "发送后改稿" not in str(actual.data)
+
+
+def test_empty_style_requires_no_lookup(books):
+    saved, edit = books
+    edit.prose_style = " \n"
+    snap = DiscussionSnapshot.copy(edit, saved, "world", None)
+    assert "正文文笔风格（未保存） · 未设置" in snap.directory()
+    for enabled in (False, True):
+        ctx = build_context(snap, Conversation(draft="润色正文"), allow_tools=enabled)
+        assert "不申请或读取 prose_style" in ctx.messages[0].content
+    with pytest.raises(ValueError, match="暂无内容"):
+        run_tool(snap, "read_material", {"stage": "prose_style"}, CancelToken())
+
+
+STYLE_REQUEST = json.dumps(dict(type="request_work_access", answer="暂按现有原文改写。",
+                                missing="作品文风", materials="正文文笔风格", reason="保持口吻一致。"))
+
+
+def test_disabled_style_is_not_offered_or_read_even_with_tools(books, monkeypatch):
+    saved, book = books
+    book.prose_style = "禁读的私人文风"
+    book.prose_style_enabled = False
+    snapshot = DiscussionSnapshot.copy(book, saved, "parameters", None)
+    session = Conversation(draft="帮我润色上一章。")
+    context = build_context(snapshot, session, allow_tools=True)
+    assert snapshot.prose_style is None and "prose_style" not in discussion.preview_text(context)
+    assert "禁读的私人文风" not in str(snapshot)
+    with pytest.raises(ValueError, match="已关闭"):
+        run_tool(snapshot, "read_material", {"stage": "prose_style"}, CancelToken())
+    requests = _server(monkeypatch, [
+        _answer(calls=(("bad", "read_material", '{"stage":"prose_style"}'),
+                       ("ok", "read_material", '{"stage":"world"}'))),
+        _answer("按原文调整。"),
+    ])
+    result = discussion.discuss(CONFIG, context, CancelToken())
+    assert len(requests[0]["tools"]) == 6 and "prose_style" not in str(requests[0])
+    assert "禁读的私人文风" not in str(requests)
+    bad, ok = result.trace.rounds[0].calls
+    assert not bad.executed and "已关闭" in bad.result
+    assert ok.executed and book.texts["world"] in ok.result
+    assert not any(s.stage == "prose_style" for s in result.sources)
+    assert "prose_style" in str(discussion.tool_specs(DiscussionSnapshot.copy(saved, saved, "parameters", None)))
+
+
+def test_disabled_style_cannot_request_access(books, monkeypatch):
+    books[1].prose_style_enabled = False
+    requests = _server(monkeypatch, [_answer(STYLE_REQUEST)])
+    result = discussion.discuss(CONFIG, _without_tools(books), CancelToken())
+    assert not result.access_request and "已关闭" in result.notice
+    assert len(requests) == 1 and "tools" not in requests[0]
+
+
+@pytest.mark.parametrize("mode", ["enabled", "allowed", "declined", "cancelled", "wrong_material"])
+def test_prose_style_lookup_in_discussion(books, monkeypatch, tmp_path, mode):
+    saved, book = books
+    style = book.prose_style = "用渡船掌舵人的口吻。\n多写水声。"
+    session = book.conversations[0]
+    session.draft = "润色本章末句。"
+    snap = DiscussionSnapshot.copy(book, saved, "chapters", 1)
+    ctx = build_context(snap, session, allow_tools=mode == "enabled")
+    stage = "world" if mode == "wrong_material" else "prose_style"
+    replies = [_answer(calls=(("style", "read_material", json.dumps({"stage": stage})),)),
+               _answer("舷边哗啦一响，灯亮了。")]
+    if mode != "enabled":
+        replies.insert(0, _answer(STYLE_REQUEST))
+    calls = _server(monkeypatch, replies)
+    result = discussion.discuss(CONFIG, ctx, CancelToken())
+    assert "掌舵人" not in str(calls[0])
+    if mode != "enabled":
+        assert "tools" not in calls[0] and len(calls) == 1
+        assert result.access_request and "正文文笔风格" in result.access_request.materials
+        book.prose_style = "等待时换成现代口吻。"
+        if mode in ("declined", "cancelled"):
+            local = discussion.resolve_without_tools(result, cancel=mode == "cancelled")
+            assert len(calls) == 1 and not any(s.stage == "prose_style" for s in local.sources)
+            return
+        result = discussion.continue_with_tools(CONFIG, result, CancelToken())
+    if mode == "wrong_material":
+        assert "未读取到申请的正文文笔风格" in result.notice and "暂按" in result.text
+        return
+    assert len(calls[-2]["tools"]) == 6
+    read = next(t["function"] for t in calls[-2]["tools"] if t["function"]["name"] == "read_material")
+    assert "prose_style" in read["parameters"]["properties"]["stage"]["enum"]
+    assert 'read_material({"stage":"prose_style"})' in calls[-2]["messages"][0]["content"]
+    assert json.loads(calls[-1]["messages"][-1]["content"])["passages"][0]["text"] == style
+    assert not result.notice and "舷边" in result.text
+    assert DiscussionSource("prose_style", None, 1, 2, True) in result.sources
+    session.turns.append(DiscussionTurn(0, "chapters", 1, "", result.sources))
+    session.messages.extend([Message("user", session.draft), Message("assistant", result.text)])
+    session.draft = ""
+    book.record_discussion(result.trace, complete=True)
+    ProjectFile.new(tmp_path).save(book)
+    reopened = ProjectFile.open(tmp_path)[1]
+    assert reopened == book
+    assert "正文文笔风格 · 第 1–2 行（未保存）" in discussion.trace_text(reopened.last_discussion)

@@ -5,6 +5,7 @@ import re
 from math import ceil
 
 from PySide6.QtCore import QMimeData, QPoint, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -13,10 +14,12 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from core.generation.discussion_access import AccessRequest
 from core.generation.discussion_quote import turn_quote
 from core.generation.novel import Conversation, DiscussionSource, DiscussionTurn, Message
 from core.gui.pages.novel.content_page import REPLY_MARKDOWN, MaterialPreview, PromptDialog
@@ -66,6 +69,27 @@ class _Message(MaterialPreview):
         markdown = cursor.selection().toMarkdown().rstrip("\n")
         if start > first.position() and first.textList():
             markdown = re.sub(r"^ *(?:[-*+] |\d+[.)] )", "", markdown)
+        # 部分 Qt 版本会把同一段内选中的粗体导出成纯文本。仅在格式确实丢失时补回。
+        plain = cursor.selectedText()
+        if (first == last and not first.blockFormat().headingLevel() and plain
+                and markdown.endswith(plain) and (markdown == plain or first.textList())):
+            piece = QTextCursor(cursor)
+            parts = []
+            it = first.begin()
+            while not it.atEnd():
+                fragment = it.fragment()
+                it += 1
+                left = max(start, fragment.position())
+                right = min(end, fragment.position() + fragment.length())
+                if left >= right:
+                    continue
+                piece.setPosition(left)
+                piece.setPosition(right, QTextCursor.KeepAnchor)
+                text = piece.selectedText()
+                if fragment.charFormat().fontWeight() >= QFont.Bold and text.strip():
+                    text = text.replace(text.strip(), f"**{text.strip()}**", 1)
+                parts.append(text)
+            markdown = markdown[:-len(plain)] + "".join(parts)
         return markdown
 
     def createMimeDataFromSelection(self) -> QMimeData:
@@ -145,6 +169,7 @@ class RevisionPanel(QWidget):
     send_requested = Signal()
     preview_requested = Signal()
     trace_requested = Signal()
+    access_decided = Signal(object, str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -153,6 +178,9 @@ class RevisionPanel(QWidget):
         self.setObjectName("RevisionPanel")
         self.setAttribute(Qt.WA_StyledBackground)
         self._busy = False
+        self.access_request: AccessRequest | None = None
+        self._pending_index: int | None = None
+        self._pending_turn_index: int | None = None
         self.sessions = [Conversation()]
         self.session = self.sessions[0]
         layout = QVBoxLayout(self)
@@ -175,8 +203,9 @@ class RevisionPanel(QWidget):
         layout.addWidget(self.target)
         self.allow_tools = QCheckBox("允许 AI 查阅当前作品")
         self.allow_tools.setToolTip("每轮附带作品参数、标题目录、会话和引用。\n"
-                                    "开启后附带选段前后文，AI 可按需查阅全书。\n"
-                                    "关闭后附带当前页，正文页另含本章规划。")
+                                    "开启后 AI 可按需查阅全书，改写正文时可读取文笔风格。\n"
+                                    "关闭后附带当前页，正文页另含本章规划。\n"
+                                    "需要更多原文时，AI 会先申请本轮查阅。")
         layout.addWidget(self.allow_tools)
 
         self.scroll = _History()
@@ -206,6 +235,23 @@ class RevisionPanel(QWidget):
         self.input.setTabChangesFocus(True)
         self.input.textChanged.connect(self._draft_changed)
         layout.addWidget(self.input)
+        self.access_options = QWidget()
+        options = QVBoxLayout(self.access_options)
+        options.setContentsMargins(0, 0, 0, 0)
+        options.setSpacing(8)
+        options.addWidget(_label("仅本轮可查阅提问时的全书，含未保存稿。", "Secondary"))
+        self.approve_access = primary_button("允许本轮查阅")
+        self.decline_access = secondary_button("仅依据现有资料回答")
+        self.cancel_access = secondary_button("取消")
+        self.cancel_access.setAccessibleName("取消本轮讨论")
+        for button, decision in ((self.approve_access, "allowed"), (self.decline_access, "declined"),
+                                 (self.cancel_access, "cancelled")):
+            button.clicked.connect(lambda checked=False, value=decision:
+                                   self.access_decided.emit(self.access_request, value))
+        for button in (self.approve_access, self.decline_access):
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            options.addWidget(button)
+        layout.addWidget(self.access_options)
         row = QHBoxLayout()
         self.preview = secondary_button("查看提示词")
         self.preview.clicked.connect(self.preview_requested)
@@ -215,6 +261,7 @@ class RevisionPanel(QWidget):
         self.trace_button.hide()
         row.addWidget(self.trace_button)
         row.addStretch()
+        row.addWidget(self.cancel_access)
         self.send = primary_button("发送")
         self.send.clicked.connect(self.send_requested)
         row.addWidget(self.send)
@@ -222,8 +269,11 @@ class RevisionPanel(QWidget):
         self.set_sessions(self.sessions)
 
     def set_sessions(self, sessions: list[Conversation]) -> None:
+        self._pending_index = self._pending_turn_index = None
+        self.access_request = None
         self.sessions = sessions
         self.session = sessions[0]
+        self.set_busy(False)
         self._render()
 
     def set_target(self, target: str) -> None:
@@ -235,10 +285,12 @@ class RevisionPanel(QWidget):
 
     @property
     def pending_reply(self) -> Message | None:
-        index = getattr(self, "_pending_index", None)
+        index = self._pending_index
         return self.session.messages[index] if index is not None else None
 
     def _new(self) -> None:
+        if self._busy:
+            return
         if self.session.messages or self.session.draft or self.session.quote:
             self.sessions.insert(0, Conversation())
             self.set_sessions(self.sessions)
@@ -246,6 +298,8 @@ class RevisionPanel(QWidget):
         self.input.setFocus()
 
     def _select(self, index: int) -> None:
+        if self._busy:
+            return
         if 0 <= index < len(self.sessions):
             self.session = self.sessions[index]
             self._render()
@@ -270,7 +324,7 @@ class RevisionPanel(QWidget):
         self.remove.setVisible(bool(quote))
 
     def accept_reply(self, question: str, answer: str, turn: DiscussionTurn) -> None:
-        if getattr(self, "_pending_index", None) is not None:
+        if self._pending_index is not None:
             self.finish_pending(answer, turn)
             return
         if not self.session.messages:
@@ -293,23 +347,40 @@ class RevisionPanel(QWidget):
         self._render()
         self.changed.emit()
 
+    def offer_access(self, request: AccessRequest, turn: DiscussionTurn) -> None:
+        # 保存作品时只保留有据可查的答复。授权按钮和发送时的快照只在本次打开期间有效。
+        if self._pending_index is None or self._pending_turn_index is None:
+            return
+        self.access_request = request
+        self.session.messages[self._pending_index] = Message("assistant", request.limited_answer)
+        self.session.turns[self._pending_turn_index] = turn
+        self._render()
+        self.changed.emit()
+
+    def clear_access(self) -> None:
+        self.access_request = None
+        self._render()
+
     def finish_pending(self, answer: str, turn: DiscussionTurn | None = None) -> None:
-        index = getattr(self, "_pending_index", None)
+        index = self._pending_index
         if index is None or index >= len(self.session.messages):
             return
         self.session.messages[index] = Message("assistant", answer)
-        if turn is not None:
-            self.session.turns[getattr(self, "_pending_turn_index")] = turn
+        if turn is not None and self._pending_turn_index is not None:
+            self.session.turns[self._pending_turn_index] = turn
+        self.access_request = None
         self._pending_index = None
         self._pending_turn_index = None
         self._render()
         self.changed.emit()
 
     def set_busy(self, busy: bool) -> None:
-        self._busy = busy
-        self.input.setReadOnly(busy)
+        self._busy = busy or self.access_request is not None
+        self.input.setReadOnly(self._busy)
         for button in (self.new_button, self.history, self.quote_button, self.remove, self.allow_tools):
-            button.setEnabled(not busy)
+            button.setEnabled(not self._busy)
+        self.access_options.setEnabled(not busy)
+        self.cancel_access.setEnabled(not busy)
         self._buttons()
 
     def _buttons(self) -> None:
@@ -317,6 +388,11 @@ class RevisionPanel(QWidget):
         self.send.setEnabled(has_question and not self._busy)
 
     def _render(self) -> None:
+        waiting = self.access_request is not None
+        self.access_options.setVisible(waiting)
+        self.cancel_access.setVisible(waiting)
+        for widget in (self.input, self.quote_button, self.preview, self.send):
+            widget.setVisible(not waiting)
         with QSignalBlocker(self.input):
             self.input.setPlainText(self.session.draft)
         with QSignalBlocker(self.history):
@@ -358,6 +434,11 @@ class RevisionPanel(QWidget):
                     self.messages.addWidget(_Message(after))
             else:
                 self.messages.addWidget(_Message(msg.content, "NovelUserMessage" if user else "NovelReply"))
+            if index == self._pending_index and self.access_request:
+                request = self.access_request
+                self.messages.addWidget(_label("建议补充查阅", "CardTitle"))
+                self.messages.addWidget(_Message(f"{request.materials}\n{request.reason}", "NovelQuote"))
+                continue
             previous = by_index.get(index - 1)
             if not user:
                 actions = QWidget()

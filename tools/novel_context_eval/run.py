@@ -85,6 +85,9 @@ def requests(trace, budget):
     tools, options = json.loads(trace.tools), json.loads(trace.options)
     rows = []
     for i in range(trace.attempted):
+        if i == 1 and trace.access and trace.access.decision == "allowed":
+            messages[0] = {"role": "system", "content": trace.access.system}
+            tools = json.loads(trace.access.tools)
         reply = trace.rounds[i] if i < len(trace.rounds) else None
         rows.append(pressure(estimate(messages, tools, options),
                              reply.usage.prompt if reply else None, budget))
@@ -104,7 +107,7 @@ def run_case(name, budget=DEFAULT_DISCUSSION_CONTEXT_TOKENS, config=None, *, p0=
     if p0 and case.tools:
         system, *rest = ctx.messages
         ctx = replace(ctx, messages=(replace(system, content=system.content + "\n\n" + P0), *rest))
-    tools = tool_specs() if case.tools else []
+    tools = tool_specs(snapshot) if case.tools else []
     messages = [asdict(m) for m in ctx.messages]
     evidence = []
     for stage, number, line in case.evidence:
@@ -129,6 +132,9 @@ def run_case(name, budget=DEFAULT_DISCUSSION_CONTEXT_TOKENS, config=None, *, p0=
         result = discussion.discuss(config, ctx, CancelToken())
     finally:
         discussion.run_tool = original_run_tool
+    if result.access_request:
+        # 关闭工具的对照组不授权，评估已有资料能支持的回答。
+        result = discussion.resolve_without_tools(result, cancel=False)
     trace = result.trace
     row.update(seconds=round(perf_counter() - started, 3), trace=asdict(trace),
                requests=requests(trace, budget), metrics=summarize(trace),

@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass
 
-from core.generation.novel import STAGES, Conversation, DiscussionSource, DiscussionTurn
+from core.generation.novel import SOURCE_LABELS, Conversation, DiscussionSource, DiscussionTurn
 
 QUOTE_PLACEHOLDER = "[[HISTORICAL_QUOTE]]"
 _PLACEHOLDER_LINE = re.compile(rf"(?m)^{re.escape(QUOTE_PLACEHOLDER)}(?=\r?$)")
@@ -58,7 +58,7 @@ def previous_quote(session: Conversation) -> HistoricalQuote | None:
 def turn_quote(turn: DiscussionTurn) -> HistoricalQuote | None:
     """从已记录的选段读取当时版本，不重新定位当前稿。"""
     source = turn.quote_source
-    if (source is None or source.stage not in STAGES
+    if (source is None or source.stage not in SOURCE_LABELS
             or type(source.first_line) is not int or type(source.last_line) is not int
             or not 1 <= source.first_line <= source.last_line
             or (source.stage == "chapters" and (type(source.chapter) is not int or source.chapter < 1))):

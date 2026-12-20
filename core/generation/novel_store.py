@@ -13,10 +13,13 @@ from filelock import Timeout
 from core.common.api_providers import PROVIDER_LABELS
 from core.common.locks import project_lock
 from core.generation.novel import (
+    DEFAULT_PROSE_STYLE,
     MATERIALS,
     PARAMETERS,
+    SOURCE_LABELS,
     STAGES,
     Conversation,
+    DiscussionAccess,
     DiscussionRound,
     DiscussionSource,
     DiscussionTrace,
@@ -99,7 +102,8 @@ def _request(data: dict) -> RequestRecord:
 
 def _source(data: dict) -> DiscussionSource:
     source = DiscussionSource(**data)
-    _stage(source.stage)
+    if _text(source.stage) not in SOURCE_LABELS:
+        raise ValueError("无法识别讨论来源")
     _boolean(source.unsaved)
     if source.chapter is not None:
         if source.stage not in ("chapters", "scenes"):
@@ -163,8 +167,18 @@ def _discussion(data: dict) -> DiscussionTrace:
     _list(json.loads(tools))
     if not isinstance(json.loads(options), dict):
         raise ValueError("讨论请求参数格式不正确")
+    access = None
+    if data.get("access") is not None:
+        access = DiscussionAccess(**data["access"])
+        enabled = bool(_list(json.loads(_text(access.tools))))
+        if (json.loads(tools) or rounds[0].calls or not rounds[0].text.strip()
+                or access.decision not in ("allowed", "declined")
+                or enabled != (access.decision == "allowed")
+                or enabled != bool(_text(access.system).strip())
+                or enabled != (attempted > 1)):
+            raise ValueError("讨论查阅授权与请求记录不符")
     return DiscussionTrace(tuple(_messages(data["messages"])), _text(data["provider"]), _text(data["model"]),
-                           tools, options, tuple(rounds), attempted)
+                           tools, options, tuple(rounds), attempted, access)
 
 
 def _load_book(raw: bytes) -> Novel:
@@ -173,6 +187,8 @@ def _load_book(raw: bytes) -> Novel:
         if data.pop("format") != FORMAT:
             raise ValueError("不支持的作品文件版本")
         data.setdefault("last_discussion", None)
+        _text(data.setdefault("prose_style", DEFAULT_PROSE_STYLE))
+        _boolean(data.setdefault("prose_style_enabled", True))
         if data.keys() != {f.name for f in fields(Novel)}:
             raise ValueError("作品字段与当前版本不符")
         if data["provider"] not in PROVIDER_LABELS:
@@ -259,7 +275,13 @@ class ProjectFile:
 
     def save(self, book: Novel) -> None:
         path = self.root / FILENAME
-        raw = json.dumps({"format": FORMAT, **asdict(book)}, ensure_ascii=False, indent=2).encode()
+        data = asdict(book)
+        # 默认目标沿用旧作品的字段集合。显式清空需要保留，重开时不能再次填入默认值。
+        if data["prose_style"] == DEFAULT_PROSE_STYLE:
+            del data["prose_style"]
+        if data["prose_style_enabled"]:
+            del data["prose_style_enabled"]
+        raw = json.dumps({"format": FORMAT, **data}, ensure_ascii=False, indent=2).encode()
         lock = self.root / LOCKNAME
         if path.is_symlink() or lock.is_symlink():
             raise ValueError("作品文件或锁文件不能是符号链接")

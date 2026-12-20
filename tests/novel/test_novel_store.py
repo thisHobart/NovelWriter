@@ -134,6 +134,8 @@ def test_concurrent_save_does_not_wait_or_replace_the_project(tmp_path):
     {"format": "future"}, {"chapters": {"-2": "文"}}, {"texts": {}}, {"provider": "unknown"},
     {"conversations": [{"title": "缺字段"}]}, {"unknown_field": "不可丢失"},
     {"total_tokens": -1}, {"last_request": "unknown"}, {"conversations": {}}, {"conversations": ""},
+    {"prose_style": ["文风"]},
+    {"prose_style_enabled": "false"},
 ])
 def test_invalid_project_never_falls_back_to_legacy_or_overwrites(tmp_path, change):
     ProjectFile.new(tmp_path).save(Novel())

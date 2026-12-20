@@ -129,6 +129,10 @@ def build_messages(book: Novel, stage: str, chapter: int = 1) -> tuple[Message, 
         for number in sorted(book.chapters):
             if number < chapter and book.chapters[number].strip():
                 parts.append(_block(f"前文 · 第 {number} 章", book.chapters[number]))
+        if book.active_prose_style.strip():
+            parts.append(_block("正文文笔风格", book.active_prose_style))
+            parts.append("文笔目标仅约束表达。保留作品的叙述视角、基调、人物各自的说话习惯和本章事件。"
+                         "与作者明确的创作要求冲突时，以创作要求为准。不要在正文中列出或解释这些目标。")
         instruction = (
             f"只写第 {chapter} 章的完整小说正文，按场景规划中本章的事件顺序展开。"
             "保持人名、时间、地点、人物所知和世界规则一致，接续前文，不重复已经发生的情节。"

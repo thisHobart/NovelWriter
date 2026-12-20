@@ -5,7 +5,7 @@ import json
 import re
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TypeVar
 
@@ -35,6 +35,7 @@ from core.generation.discussion_tools import tool_specs
 from core.generation.novel import (
     MATERIALS,
     STAGES,
+    Conversation,
     DiscussionSource,
     DiscussionTurn,
     Message,
@@ -70,6 +71,15 @@ SUBTITLES = {
 }
 
 
+@dataclass(frozen=True)
+class _PendingAccess:
+    config: api.APIConfig
+    session: Conversation
+    context: DiscussionContext
+    turn: DiscussionTurn
+    first: discussion.DiscussionResult
+
+
 class NovelWorkspace(QWidget):
     def __init__(self, host: FeatureHost, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -77,6 +87,7 @@ class NovelWorkspace(QWidget):
         self.status = host.status
         self.runner = TaskRunner()
         self.chat_runner = TaskRunner()
+        self._pending_access: _PendingAccess | None = None
         self.rail = StepRail()
         self.side_panel = self.rail
         self.project: ProjectFile | None = None
@@ -152,6 +163,7 @@ class NovelWorkspace(QWidget):
         self.revision_panel.allow_tools.toggled.connect(self._schedule_capacity)
         self.revision_panel.quote_requested.connect(self._quote)
         self.revision_panel.send_requested.connect(self._discuss)
+        self.revision_panel.access_decided.connect(self._decide_access)
         self.revision_panel.preview_requested.connect(self._preview_discussion)
         self.revision_panel.trace_requested.connect(self._review_discussion)
         self.chat_runner.progress.connect(self._discussion_progress)
@@ -166,7 +178,7 @@ class NovelWorkspace(QWidget):
             self.project = project
             self.book = book
             self.saved = deepcopy(book)
-            self.parameters_page.set_values(book.parameters)
+            self.parameters_page.set_values(book.parameters, book.prose_style, book.prose_style_enabled)
             self.rail.set_work_title(book.parameters["novel_title"])
             self._restore_model(book.provider)
             for stage in MATERIALS:
@@ -175,6 +187,9 @@ class NovelWorkspace(QWidget):
                 self.chapter_page.chapter.setValue(1)
             self._show_chapter(1)
             self._refresh_chapter_catalog()
+            if self._pending_access:
+                discussion.resolve_without_tools(self._pending_access.first, cancel=True)
+                self._pending_access = None
             self.revision_panel.set_sessions(book.conversations)
             self.revision_panel.allow_tools.setChecked(False)
             self.revision_panel.set_progress("")
@@ -183,6 +198,7 @@ class NovelWorkspace(QWidget):
         finally:
             self._loading = False
         self._navigate("parameters")
+        self._sync_controls()
         self._idle()
         self.discussion_meter.set_usage(book.total_tokens, book.missing_usage)
         self._capacity_timer.stop()
@@ -195,6 +211,16 @@ class NovelWorkspace(QWidget):
     def _parameters_changed(self) -> None:
         if not self._loading:
             self.book.parameters = self.parameters_page.values()
+            self.book.prose_style = self.parameters_page.style_edit.toPlainText()
+            enabled = self.parameters_page.style_enabled.isChecked()
+            self.book.prose_style_enabled = enabled
+            pending = self._pending_access
+            if not enabled and pending and pending.context.snapshot.prose_style is not None:
+                request = pending.first.access_request
+                if request.needs_style:
+                    self._decide_access(request, "declined")
+                else:
+                    self._pending_access = replace(pending, context=request.revoke_style())
             self.rail.set_work_title(self.book.parameters["novel_title"])
             self._changed()
 
@@ -381,7 +407,7 @@ class NovelWorkspace(QWidget):
         self._changed()
 
     def _configure_model(self) -> None:
-        if self.busy:
+        if self.busy or self._pending_access:
             return
         dialog = ModelConfigDialog(self.selected_model(), self, disable_transitions=True)
         try:
@@ -409,6 +435,8 @@ class NovelWorkspace(QWidget):
                 raise ValueError(f"{STAGES[key]}已修改，请先保存作品")
         number = self.chapter_page.chapter.value()
         if self.stage == "chapters":
+            if self.saved.active_prose_style != self.book.active_prose_style:
+                raise ValueError("正文文笔风格已修改，请先保存作品")
             for n in self.saved.chapters.keys() | self.book.chapters.keys():
                 if n < number and self.book.chapters.get(n) != self.saved.chapters.get(n):
                     raise ValueError(f"第 {n} 章已修改，请先保存作品")
@@ -479,8 +507,13 @@ class NovelWorkspace(QWidget):
             self._error("未选中文字", "请先在当前页面选中想讨论的文字")
             return
         source = self._discussion_target()
-        if self.stage == "chapters" or (self.stage in MATERIALS and page.edit_button.isChecked()):
+        cursor = None
+        if self.stage == "parameters" and page.style_edit.hasFocus():
+            source = DiscussionSource("prose_style", unsaved=self.book.active_prose_style != self.saved.active_prose_style)
+            cursor = page.style_edit.textCursor()
+        elif self.stage == "chapters" or (self.stage in MATERIALS and page.edit_button.isChecked()):
             cursor = (page.editor if self.stage == "chapters" else page.source).textCursor()
+        if cursor is not None:
             document = cursor.document()
             first = document.findBlock(cursor.selectionStart()).blockNumber() + 1
             last = document.findBlock(cursor.selectionEnd() - 1).blockNumber() + 1
@@ -509,13 +542,16 @@ class NovelWorkspace(QWidget):
             self._capacity_timer.start()
 
     def _refresh_capacity(self) -> None:
-        context = self._discussion_context(preview=True)
+        access = self._pending_access
+        context = (discussion.context_with_permission(access.context) if access
+                   else self._discussion_context(preview=True))
         pending = self.revision_panel.pending_reply
         payload = {"messages": [asdict(message) for message in context.messages if message is not pending],
-                   **api.request_options(self.selected_model())}
+                   **api.request_options(access.config.provider if access else self.selected_model())}
         if context.allow_tools:
-            payload["tools"] = tool_specs()
-        self.discussion_meter.set_capacity(text_model.estimate_tokens(json.dumps(payload, ensure_ascii=False)))
+            payload["tools"] = tool_specs(context.snapshot)
+        estimate = text_model.estimate_tokens(json.dumps(payload, ensure_ascii=False))
+        self.discussion_meter.set_capacity(estimate, awaiting_access=access is not None)
 
     def _preview_discussion(self) -> None:
         context = self._discussion_context(preview=True)
@@ -548,7 +584,13 @@ class NovelWorkspace(QWidget):
         detail = f"{api.PROVIDER_LABELS.get(trace.provider, trace.provider)} · {trace.model} · {trace.usage_label()}"
         text = discussion.trace_text(trace)
         if attempt and (attempt.error or attempt.notice or attempt.cancelled or not attempt.text):
-            outcome = "已停止等待" if attempt.cancelled else attempt.error or attempt.notice or "未取得最终回复"
+            if attempt.access_request:
+                outcome = ("等待作者决定是否允许本轮查阅，尚未提供工具" if self._pending_access
+                           else "作者已允许本轮查阅，正在等待补充答复")
+            elif attempt.cancelled:
+                outcome = "本轮已取消" if trace.access and trace.access.decision == "cancelled" else "已停止等待"
+            else:
+                outcome = attempt.error or attempt.notice or "未取得最终回复"
             text = outcome + "\n\n" + text
             if recent:
                 text += "\n\n── 作品最近一次完整讨论 ──\n" + recent.usage_label()
@@ -565,7 +607,7 @@ class NovelWorkspace(QWidget):
             self.revision_panel.set_progress(text)
 
     def _discuss(self) -> None:
-        if self.chat_runner.busy:
+        if self.chat_runner.busy or self._pending_access is not None:
             return
         try:
             context = self._discussion_context()
@@ -583,33 +625,68 @@ class NovelWorkspace(QWidget):
         panel.set_progress("正在思考中…")
 
         def accept(result: discussion.DiscussionResult, token: CancelToken) -> tuple[str, str]:
-            if token.cancelled and not result.cancelled:
-                result = discussion.DiscussionResult(result.trace, result.sources, cancelled=True)
-            self._last_discussion_attempt = result
-            complete = bool(result.text.strip()) and not result.cancelled and not result.error
-            self.book.record_discussion(result.trace, complete=complete and not result.notice)
-            self._discussion_controls()
-            if result.cancelled:
-                panel.finish_pending("已停止等待，远端可能仍在处理。")
-                panel.set_progress("")
-                return "已停止等待", "远端可能仍在处理，问题和引用已保留"
-            if result.error:
-                panel.finish_pending("请求失败：" + result.error)
-                panel.set_progress("")
-                return "请求失败", result.error
-            if complete:
-                turn = DiscussionTurn(message_index, context.snapshot.stage, context.snapshot.chapter,
-                                      context.quote, result.sources, context.quote_source)
-                panel.finish_pending(result.text, turn)
-            reads = sum(call.executed for reply in result.trace.rounds for call in reply.calls)
-            panel.set_progress("")
-            if result.notice:
-                panel.finish_pending(result.text or result.notice)
-                return "请检查模型回复", result.notice
-            return "讨论已回复 · 未保存", ""
+            if result.access_request and not token.cancelled:
+                self._pending_access = _PendingAccess(config, panel.session, context, pending_turn, result)
+            return self._receive_discussion(result, pending_turn, token)
 
         self._start_request("chat", "讨论",
                             lambda token, report: discussion.discuss(config, context, token, report), accept)
+
+    def _decide_access(self, request: object, decision: str) -> None:
+        pending = self._pending_access
+        panel = self.revision_panel
+        if (self.chat_runner.busy or pending is None or pending.session is not panel.session
+                or pending.first.access_request is not request or panel.access_request is not request
+                or decision not in ("allowed", "declined", "cancelled")):
+            return
+        # 先消费申请，重复点击、旧项目的按钮或回调均不能再次触发请求。
+        self._pending_access = None
+        if decision == "allowed":
+            panel.clear_access()
+            panel.set_progress("正在查证提问时的作品…")
+            self._start_request(
+                "chat", "讨论",
+                lambda token, report: discussion.continue_with_tools(pending.config, pending.first, token, report),
+                lambda result, token: self._receive_discussion(result, pending.turn, token, counted_rounds=1),
+            )
+            return
+        result = discussion.resolve_without_tools(pending.first, cancel=decision == "cancelled")
+        title, _ = self._receive_discussion(result, pending.turn, counted_rounds=1)
+        self._sync_controls()
+        if self.status.selected_task() is None:
+            self.status.set_done(title, self._location())
+        else:
+            self.status.set_context(title + " · " + self._location())
+
+    def _receive_discussion(self, result: discussion.DiscussionResult, turn: DiscussionTurn,
+                            token: CancelToken | None = None, *, counted_rounds: int = 0) -> tuple[str, str]:
+        panel = self.revision_panel
+        if token and token.cancelled and not result.cancelled:
+            result = discussion.DiscussionResult(result.trace, result.sources, cancelled=True)
+        self._last_discussion_attempt = result
+        complete = bool(result.text.strip()) and not result.cancelled and not result.error and not result.notice
+        self.book.record_discussion(result.trace, complete=complete, counted_rounds=counted_rounds)
+        self._discussion_controls()
+        panel.set_progress("")
+        turn = replace(turn, sources=result.sources)
+        if result.access_request:
+            panel.offer_access(result.access_request, turn)
+            return "请在讨论区决定是否允许本轮查阅", ""
+        limited = panel.pending_reply if result.trace.access else None
+        prefix = limited.content + "\n\n" if limited else ""
+        if result.cancelled:
+            if result.trace.access and result.trace.access.decision == "cancelled":
+                panel.finish_pending("已取消本轮讨论，未查阅其他材料。")
+                return "已取消本轮讨论", ""
+            panel.finish_pending(prefix + "已停止等待，远端可能仍在处理。")
+            return "已停止等待", "远端可能仍在处理，问题和引用已保留"
+        if result.error:
+            panel.finish_pending(prefix + "请求失败：" + result.error)
+            return "请求失败", result.error
+        panel.finish_pending(result.text or prefix + result.notice, turn)
+        if result.notice:
+            return "请检查模型回复", result.notice
+        return "讨论已回复 · 未保存", ""
 
     def _configured_model(self) -> api.APIConfig | None:
         try:
@@ -686,10 +763,12 @@ class NovelWorkspace(QWidget):
                 action, location=self._location(), stopping=token.cancelled))
 
     def _sync_controls(self) -> None:
-        for widget in (self.rail.new_button, self.rail.open_button, self.rail.model_combo,
-                       self.rail.config_button):
+        for widget in (self.rail.new_button, self.rail.open_button):
             widget.setEnabled(not self.busy)
+        for widget in (self.rail.model_combo, self.rail.config_button):
+            widget.setEnabled(not self.busy and self._pending_access is None)
         self.parameters_page.setEnabled(not self.runner.busy)
+        self.parameters_page.style_enabled.setEnabled(not self.chat_runner.busy)
         for stage in MATERIALS:
             self.pages[stage].source.setReadOnly(self.runner.busy)
         self.chapter_page.chapter.setEnabled(not self.runner.busy)
@@ -742,5 +821,7 @@ class NovelWorkspace(QWidget):
         self.status.render_task()
 
     def cancel_all(self) -> None:
+        if self._pending_access:
+            self._decide_access(self._pending_access.first.access_request, "cancelled")
         self.runner.cancel_current()
         self.chat_runner.cancel_current()

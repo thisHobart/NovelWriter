@@ -131,6 +131,112 @@ def test_default_parameters_and_unrestricted_navigation(workspace, server, tmp_p
     assert not server
 
 
+def test_prose_style_edit_restore_save_and_preview(workspace, tmp_path, server):
+    from core.generation.novel import DEFAULT_PROSE_STYLE
+
+    w = workspace
+    root = tmp_path / "正文文风"
+    begin(w, root)
+    page = w.parameters_page
+    assert page.style_edit.toPlainText() == DEFAULT_PROSE_STYLE
+    assert not page.reset_style_button.isEnabled() and not w.dirty
+    for stage in MATERIALS:
+        w._set_material(stage, "已保存的" + STAGES[stage])
+    assert w.save()
+    custom = "像老船工口述。\n只写他亲眼看到的细节。"
+    page.style_edit.setPlainText(custom)
+    assert w.dirty and w.book.prose_style == custom
+    page.reset_style_button.click()
+    assert w.book.prose_style == DEFAULT_PROSE_STYLE
+    page.style_edit.undo()
+    assert w.book.prose_style == custom
+    w._navigate("world")
+    assert custom not in display_messages(w._writing_messages())
+    w._navigate("chapters")
+    w.generate_button.click()
+    assert not server and "正文文笔风格已修改" in w.problem.text()
+    assert w.save() and w.open_project(root)
+    assert page.style_edit.toPlainText() == custom
+    w._navigate("chapters")
+    before, _ = preview(w.preview_button)
+    assert custom in before
+    w.generate_button.click()
+    wait(w)
+    assert len(server) == 1 and custom in server[0]["messages"][1]["content"]
+    assert w.save()
+    original = w.book.chapters[1]
+    w._navigate("parameters")
+    page.style_edit.clear()
+    assert w.save() and w.open_project(root)
+    assert not page.style_edit.toPlainText() and w.book.chapters[1] == original
+    w._navigate("chapters")
+    assert preview(w.preview_button)[0] == before
+    w.chapter_page.chapter.setValue(2)
+    assert "正文文笔风格" not in preview(w.preview_button)[0]
+    assert w.new_project(tmp_path / "新书")
+    assert page.style_edit.toPlainText() == DEFAULT_PROSE_STYLE
+
+
+def test_toggle_prose_style_preserves_text_and_disables_both_inputs(workspace, tmp_path, server):
+    w = workspace
+    root = tmp_path / "文风开关"
+    begin(w, root)
+    page = w.parameters_page
+    panel = w.revision_panel
+    custom = "保留自定义的文风。\n少用套话。"
+    page.style_edit.setPlainText(custom)
+    for stage in MATERIALS:
+        w._set_material(stage, STAGES[stage])
+    assert page.style_enabled.isChecked() and w.save()
+    panel.allow_tools.setChecked(True)
+    page.style_enabled.click()
+    assert w.dirty and not page.style_edit.isEnabled() and not page.reset_style_button.isEnabled()
+    assert page.style_edit.toPlainText() == custom
+    assert "prose_style" not in preview(panel.preview)[0]
+    w._navigate("chapters")
+    w.generate_button.click()
+    assert not server and "请先保存" in w.problem.text()
+    assert w.save() and w.open_project(root)
+    assert not page.style_enabled.isChecked() and page.style_edit.toPlainText() == custom
+    w._navigate("chapters")
+    assert "正文文笔风格" not in preview(w.preview_button)[0]
+    w.generate_button.click()
+    wait(w)
+    assert custom not in server[0]["messages"][1]["content"]
+    w._navigate("parameters")
+    page.style_enabled.click()
+    assert page.style_edit.isEnabled() and page.reset_style_button.isEnabled()
+    assert page.style_edit.toPlainText() == custom
+    assert w.save() and w.open_project(root)
+    assert page.style_enabled.isChecked()
+    w._navigate("chapters")
+    w.chapter_page.chapter.setValue(2)
+    assert custom in preview(w.preview_button)[0]
+
+
+def test_quote_style_passes_only_selection_and_keeps_its_source(workspace, tmp_path, server):
+    w = workspace
+    root = tmp_path / "引用文风"
+    begin(w, root)
+    style = w.parameters_page.style_edit
+    style.setPlainText("保密的首行\n对白保留乡音，隐藏同一行的其余内容。\n保密的末行")
+    style.setFocus()
+    style.setTextCursor(style.document().find("对白保留乡音"))
+    panel = w.revision_panel
+    panel.quote_button.click()
+    assert panel.session.quote_source == DiscussionSource("prose_style", None, 2, 2, True)
+    w.rail.rows["chapters"].click()
+    panel.input.setPlainText("这条要求清楚吗？")
+    panel.send.click()
+    wait(w)
+    text = server[0]["messages"][-1]["content"]
+    assert "对白保留乡音" in text and "正文文笔风格 · 第 2 行（未保存）" in text
+    assert "保密的" not in text and "隐藏同一行" not in text
+    assert w.save() and w.open_project(root)
+    panel.input.setPlainText("请逐字贴出上轮选段。")
+    assert w._discussion_context().historical_quote.text == "对白保留乡音"
+
+
 def test_chapter_navigation_and_creation(workspace):
     w = workspace
     w._navigate("chapters")
@@ -511,6 +617,179 @@ def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(
     assert w.book.chapters == {1: "退票\n渡口有风。", 2: "下一章在码头。"}
 
 
+@pytest.fixture
+def lookup_requests(workspace, monkeypatch, tmp_path):
+    begin(workspace, tmp_path / "本轮查阅")
+    workspace.rail.rows["chapters"].click()
+    workspace.chapter_page.chapter.setValue(5)
+    workspace.chapter_page.editor.setPlainText("沈宁捡到一枚铜牌。")
+    workspace.chapter_page.chapter.setValue(6)
+    workspace.chapter_page.editor.setPlainText("他认出了柜台上的铜牌。")
+    panel = workspace.revision_panel
+    panel.attach("第 6 章正文（未保存）\n他认出了柜台上的铜牌。", DiscussionSource("chapters", 6, 1, 1, True))
+    panel.input.setPlainText("他在第 5 章见过铜牌吗？")
+    requests = []
+
+    async def respond(config, messages, token, tools):
+        requests.append((list(messages), tools))
+        if len(requests) == 1:
+            msg = SimpleNamespace(content=json.dumps({
+                "type": "request_work_access", "answer": "这里只写了他认出铜牌。",
+                "missing": "是否在第 5 章见过铜牌", "materials": "第 5 章正文", "reason": "核对首次出现的时间。",
+            }, ensure_ascii=False))
+        elif tools and len(requests) == 2:
+            call = SimpleNamespace(type="function", id="lookup", function=SimpleNamespace(
+                name="read_chapter", arguments='{"chapter":5}'))
+            msg = SimpleNamespace(content=None, tool_calls=[call])
+        else:
+            msg = SimpleNamespace(content="见过，见第 5 章正文第 1 行。" if tools else "谢谢。")
+        reason = "tool_calls" if getattr(msg, "tool_calls", None) else "stop"
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason=reason, message=msg)],
+                               usage=SimpleNamespace(total_tokens=10 * len(requests)))
+
+    monkeypatch.setattr(text_model, "request_chat", respond)
+    panel.send.click()
+    wait(workspace)
+    assert len(requests) == 1 and not requests[0][1]
+    assert "捡到" not in str(requests[0]) and "request_work_access" in str(requests[0])
+    assert panel.access_request and panel.approve_access.isVisible() and panel.approve_access.isEnabled()
+    assert not workspace.rail.model_combo.isEnabled()
+    assert not workspace.rail.config_button.isEnabled()
+    assert panel.decline_access.isVisible() and panel.cancel_access.isVisible()
+    assert not panel.new_button.isEnabled() and not panel.allow_tools.isEnabled()
+    assert not panel.input.isVisible() and not panel.progress.isVisible()
+    assert not workspace.chapter_page.editor.isReadOnly() and not workspace.chat_runner.busy
+    assert workspace.book.total_tokens == 10 and workspace.book.last_discussion is None
+    assert "等待作者决定" in preview(panel.trace_button)[0]
+    return requests
+
+
+@pytest.mark.parametrize("choice", ["allowed", "declined", "cancelled"])
+def test_lookup_decision_in_panel(workspace, lookup_requests, tmp_path, choice):
+    w = workspace
+    panel = w.revision_panel
+    request = panel.access_request
+    w._refresh_capacity()
+    estimated = w.discussion_meter.capacity.text()
+    assert "允许本轮查阅后" in w.discussion_meter.capacity.toolTip()
+    w.chapter_page.chapter.setValue(5)
+    w.chapter_page.editor.setPlainText("等待授权时作者改为捡到钥匙。")
+    w.rail.rows["world"].click()
+    w._refresh_capacity()
+    assert estimated == w.discussion_meter.capacity.text()
+    w._discuss()
+    assert len(lookup_requests) == 1
+    button = {"allowed": panel.approve_access, "declined": panel.decline_access, "cancelled": panel.cancel_access}
+    button[choice].click()
+    panel.access_decided.emit(request, "allowed")
+    wait(w)
+    panel.access_decided.emit(request, "allowed")
+    assert not panel.access_request and panel.pending_reply is None
+    assert panel.input.isVisible() and not panel.input.isReadOnly()
+    assert panel.new_button.isEnabled() and panel.allow_tools.isEnabled() and not panel.allow_tools.isChecked()
+    assert w.rail.model_combo.isEnabled() and w.rail.config_button.isEnabled()
+    assert len(panel.session.messages) == 2 and len(panel.session.turns) == 1
+    turn = panel.session.turns[0]
+    assert turn.chapter == 6 and "他认出" in turn.quote and turn.quote_source.unsaved
+    reply = panel.session.messages[-1].content
+    assert "request_work_access" not in reply and "正在思考" not in reply
+    record, _ = preview(panel.trace_button)
+    if choice == "allowed":
+        assert len(lookup_requests) == 3 and len(lookup_requests[1][1]) == 6
+        assert lookup_requests[1][0][1:] == lookup_requests[0][0][1:]
+        payload = {"messages": lookup_requests[1][0], **api.request_options(w.selected_model()), "tools": tool_specs()}
+        expected = text_model.estimate_tokens(json.dumps(payload, ensure_ascii=False))
+        assert estimated == f"约 {expected:,} / 256K"
+        assert "捡到一枚铜牌" in lookup_requests[2][0][-1]["content"] and "钥匙" not in str(lookup_requests)
+        assert "见过" in reply and "作者允许本轮查阅" in record
+        assert DiscussionSource("chapters", 5, 1, 1, True) in turn.sources
+        assert w.book.total_tokens == 60 and w.book.last_discussion.attempted == 3
+    else:
+        assert len(lookup_requests) == 1 and w.book.total_tokens == 10
+        if choice == "cancelled":
+            assert "已取消" in reply and "未追加请求" in record and w.book.last_discussion is None
+        else:
+            assert "这里只写了" in reply and "尚不能确认" in reply
+            assert w.book.last_discussion.access.decision == "declined"
+    assert w.discussion_meter.usage.text() == f"作品累计 {w.book.total_tokens} Token"
+    assert w.save() and w.open_project(tmp_path / "本轮查阅")
+    assert panel.session.messages[-1].content == reply and len(panel.session.turns) == 1
+    panel.input.setPlainText("好的。")
+    panel.send.click()
+    wait(w)
+    messages, tools = lookup_requests[-1]
+    assert not tools and [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+    assert messages[2]["content"] == reply
+    assert sum(m["content"].count("他在第 5 章见过铜牌吗？") for m in messages) == 1
+
+
+def test_disabled_style_revokes_only_style_during_chapter_request(workspace, lookup_requests):
+    w = workspace
+    w._navigate("parameters")
+    w.parameters_page.style_enabled.click()
+    assert w.revision_panel.access_request
+    w.revision_panel.approve_access.click()
+    wait(w)
+    assert len(lookup_requests) == 3 and "prose_style" not in str(lookup_requests[1][1])
+    assert "捡到一枚铜牌" in lookup_requests[2][0][-1]["content"]
+
+
+def test_style_switch_resolves_pending_style_request(workspace, monkeypatch):
+    panel = workspace.revision_panel
+    calls = []
+
+    async def respond(config, messages, token, tools):
+        calls.append(messages)
+        content = json.dumps(dict(type="request_work_access", answer="有限改写", missing="文风",
+                                  materials="正文文笔风格", reason="保持一致"))
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=content))])
+
+    monkeypatch.setattr(text_model, "request_chat", respond)
+    panel.input.setPlainText("请帮我改写。")
+    panel.send.click()
+    wait(workspace)
+    stale = panel.access_request
+    assert stale
+    workspace.parameters_page.style_enabled.click()
+    assert not panel.access_request and "有限改写" in panel.session.messages[-1].content
+    panel.access_decided.emit(stale, "allowed")
+    assert len(calls) == 1 and not workspace.busy
+
+
+def test_lookup_does_not_follow_project_or_survive_reopen(workspace, lookup_requests, tmp_path):
+    w = workspace
+    panel = w.revision_panel
+    stale = panel.access_request
+    assert w.save() and w.new_project(tmp_path / "另一本")
+    with pytest.raises(ValueError, match="已处理"):
+        stale.take_context()
+    panel.access_decided.emit(stale, "allowed")
+    assert not panel.access_request and not panel.session.messages and w.book.total_tokens == 0
+    assert w.rail.model_combo.isEnabled()
+    assert w.open_project(tmp_path / "本轮查阅")
+    panel.access_decided.emit(stale, "allowed")
+    assert not panel.access_request and panel.pending_reply is None and panel.history.isEnabled()
+    assert "尚不能确认" in panel.session.messages[-1].content
+    assert w.book.total_tokens == 10 and len(lookup_requests) == 1
+
+
+def test_lookup_error_keeps_request_record_and_only_counts_new_attempt(workspace, lookup_requests, monkeypatch):
+    w = workspace
+    panel = w.revision_panel
+
+    async def fail(*args):
+        raise ValueError("查阅服务暂不可用")
+
+    monkeypatch.setattr(text_model, "request_chat", fail)
+    panel.approve_access.click()
+    wait(w)
+    assert w.book.last_discussion is None and (w.book.total_tokens, w.book.missing_usage) == (10, 1)
+    assert len(panel.session.messages) == 2 and "查阅服务暂不可用" in panel.session.messages[-1].content
+    assert "这里只写了他认出铜牌" in panel.session.messages[-1].content
+    assert "第 2 次请求未取得" in preview(panel.trace_button)[0]
+    assert panel.access_request is None and panel.history.isEnabled() and not panel.allow_tools.isChecked()
+
+
 def test_switch_close_open_save_and_discard_preserve_the_right_project(workspace, tmp_path, monkeypatch):
     w = workspace
     root = tmp_path / "原作"
@@ -872,6 +1151,22 @@ def test_copy_reply_markdown_into_material(workspace, monkeypatch):
     monkeypatch.setattr(QApplication.clipboard(), "setText", copied.append)
     next(b for b in panel.findChildren(QPushButton) if b.text() == "复制整条原文").click()
     assert copied == [raw]
+
+
+def test_partial_bold_stays_markdown_only_in_materials(workspace, tmp_path):
+    w = workspace
+    root = tmp_path / "复制选段"
+    begin(w, root)
+    panel = w.revision_panel
+    panel.accept_reply("哪里？", "门边的 **铜牌和钥匙** 还在。", DiscussionTurn(0, "world", None, ""))
+    reply = panel.messages.itemAt(3).widget()
+    reply.setTextCursor(reply.document().find("铜牌"))
+    data = reply.createMimeDataFromSelection()
+    w.pages["world"].source.insertFromMimeData(data)
+    w.chapter_page.editor.insertFromMimeData(data)
+    assert w.save() and w.open_project(root)
+    assert w.book.texts["world"] == "**铜牌**"
+    assert w.book.chapters[1] == "铜牌"
 
 
 def test_discussion_excerpt_and_literal_quote_survive_reopen(workspace, tmp_path, monkeypatch):

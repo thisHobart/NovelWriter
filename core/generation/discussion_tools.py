@@ -11,7 +11,7 @@ from core.common.cancellation import CancelToken
 from core.generation.discussion_context import DiscussionSnapshot
 from core.generation.novel import MATERIALS, STAGES, DiscussionSource
 
-MATERIAL_KEYS = ("parameters", *MATERIALS)
+MATERIAL_KEYS = ("parameters", *MATERIALS, "prose_style")
 STAGE = {"type": "string", "enum": list(STAGES)}
 MATERIAL = {"type": "string", "enum": list(MATERIAL_KEYS)}
 POSITIVE = {"type": "integer", "minimum": 1}
@@ -22,7 +22,7 @@ LIMIT = {"type": "integer", "minimum": 1, "maximum": 100, "description": "每页
 
 TOOLS = {
     "get_work_overview": ("查看当前作品目录、材料规模及未保存状态。", {}, ()),
-    "read_material": ("读取一份阶段材料的完整原文和位置。",
+    "read_material": ("读取一份材料的完整原文和位置。正文文笔风格用 prose_style，独立于作品参数。",
                       {"stage": MATERIAL}, ("stage",)),
     "read_chapter": ("读取指定章的全部实际正文和位置。",
                      {"chapter": CHAPTER}, ("chapter",)),
@@ -41,13 +41,16 @@ TOOLS = {
 }
 
 
-def tool_specs() -> list[dict]:
-    return [
-        {"type": "function", "function": {"name": name, "description": description, "parameters": {
+def tool_specs(snapshot: DiscussionSnapshot | None = None) -> list[dict]:
+    specs = []
+    for name, (description, properties, required) in TOOLS.items():
+        if name == "read_material" and snapshot is not None and snapshot.prose_style is None:
+            description = "读取一份材料的完整原文和位置。"
+            properties = {"stage": {"type": "string", "enum": ["parameters", *MATERIALS]}}
+        specs.append({"type": "function", "function": {"name": name, "description": description, "parameters": {
             "type": "object", "properties": properties, "required": list(required), "additionalProperties": False,
-        }}}
-        for name, (description, properties, required) in TOOLS.items()
-    ]
+        }}})
+    return specs
 
 
 def parse_arguments(raw: str) -> dict:
