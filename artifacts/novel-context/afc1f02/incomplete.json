@@ -1,0 +1,263 @@
+[
+  {
+    "file": "g2/exception-long-1-base.json",
+    "case": "exception-long",
+    "variant": "base",
+    "iteration": 1,
+    "attempts": 2,
+    "returned": 1,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g0/chain-1-p0.json",
+    "case": "chain",
+    "variant": "p0",
+    "iteration": 1,
+    "attempts": 6,
+    "returned": 5,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g3/local-long-1-base.json",
+    "case": "local-long",
+    "variant": "base",
+    "iteration": 1,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g2/exception-long-1-p0.json",
+    "case": "exception-long",
+    "variant": "p0",
+    "iteration": 1,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g1/chain-paged-1-p0.json",
+    "case": "chain-paged",
+    "variant": "p0",
+    "iteration": 1,
+    "attempts": 5,
+    "returned": 4,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g0/local-1-base.json",
+    "case": "local",
+    "variant": "base",
+    "iteration": 1,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g3/local-long-1-p0.json",
+    "case": "local-long",
+    "variant": "p0",
+    "iteration": 1,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g2/relationship-2-p0.json",
+    "case": "relationship",
+    "variant": "p0",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g1/no-access-1-base.json",
+    "case": "no-access",
+    "variant": "base",
+    "iteration": 1,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g0/local-1-p0.json",
+    "case": "local",
+    "variant": "p0",
+    "iteration": 1,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g2/relationship-2-base.json",
+    "case": "relationship",
+    "variant": "base",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g1/no-access-1-p0.json",
+    "case": "no-access",
+    "variant": "p0",
+    "iteration": 1,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g3/revision-2-p0.json",
+    "case": "revision",
+    "variant": "p0",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g0/chain-2-p0.json",
+    "case": "chain",
+    "variant": "p0",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g2/exception-long-2-p0.json",
+    "case": "exception-long",
+    "variant": "p0",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g1/chain-paged-2-p0.json",
+    "case": "chain-paged",
+    "variant": "p0",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g3/revision-2-base.json",
+    "case": "revision",
+    "variant": "base",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g0/chain-2-base.json",
+    "case": "chain",
+    "variant": "base",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g2/exception-long-2-base.json",
+    "case": "exception-long",
+    "variant": "base",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g1/chain-paged-2-base.json",
+    "case": "chain-paged",
+    "variant": "base",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g3/exception-2-p0.json",
+    "case": "exception",
+    "variant": "p0",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g0/local-2-p0.json",
+    "case": "local",
+    "variant": "p0",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g3/exception-2-base.json",
+    "case": "exception",
+    "variant": "base",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g1/no-access-2-p0.json",
+    "case": "no-access",
+    "variant": "p0",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g0/local-2-base.json",
+    "case": "local",
+    "variant": "base",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g3/local-long-2-p0.json",
+    "case": "local-long",
+    "variant": "p0",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g1/no-access-2-base.json",
+    "case": "no-access",
+    "variant": "base",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "g3/local-long-2-base.json",
+    "case": "local-long",
+    "variant": "base",
+    "iteration": 2,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  },
+  {
+    "file": "probe/local-1.json",
+    "case": "local",
+    "variant": "probe",
+    "iteration": 1,
+    "attempts": 1,
+    "returned": 0,
+    "error": "鉴权失败，请检查 API 密钥（HTTP 401）"
+  }
+]
