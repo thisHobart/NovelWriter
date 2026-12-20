@@ -2,6 +2,7 @@
 import argparse
 import json
 import subprocess
+from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -13,7 +14,7 @@ from core.common import api_providers as api
 from core.common.cancellation import CancelToken
 from core.generation import discussion, text_model
 from core.generation.discussion_context import DEFAULT_DISCUSSION_CONTEXT_TOKENS, build_context
-from core.generation.discussion_tools import tool_specs
+from core.generation.discussion_tools import ToolResult, tool_specs
 from tools.novel_context_eval.cases import CASES, prepare
 from tools.novel_context_eval.metrics import summarize
 
@@ -44,6 +45,28 @@ def estimate(messages, tools, options):
     return text_model.estimate_tokens(json.dumps(payload, ensure_ascii=False))
 
 
+def deduplicate_tool_result(result: ToolResult, seen: set[str]) -> ToolResult:
+    """实验性地移除跨工具调用已经返回的完全相同段落。"""
+    data = deepcopy(result.data)
+    key = "matches" if "matches" in data else "passages" if "passages" in data else None
+    if key is None:
+        return result
+    retained = []
+    retained_sources = []
+    for index, item in enumerate(data[key]):
+        fingerprint = digest([item.get("source"), item.get("text", "")])
+        if fingerprint in seen:
+            continue
+        seen.add(fingerprint)
+        retained.append(item)
+        if index < len(result.sources):
+            retained_sources.append(result.sources[index])
+    data[key] = retained
+    if len(retained) != len(result.data[key]):
+        data["deduplicated"] = len(result.data[key]) - len(retained)
+    return ToolResult(data, tuple(retained_sources))
+
+
 def pressure(estimated, actual, budget):
     def state(tokens):
         if budget is None or tokens is None:
@@ -71,7 +94,9 @@ def requests(trace, budget):
     return rows
 
 
-def run_case(name, budget=DEFAULT_DISCUSSION_CONTEXT_TOKENS, config=None, *, p0=False):
+def run_case(name, budget=DEFAULT_DISCUSSION_CONTEXT_TOKENS, config=None, *, p0=False, p1=False):
+    if p0 and p1:
+        raise ValueError("P0 and P1 cannot be enabled together")
     case = CASES[name]
     snapshot, session = prepare(case)
     fixture = digest([asdict(snapshot), asdict(session), case.tools])
@@ -95,7 +120,15 @@ def run_case(name, budget=DEFAULT_DISCUSSION_CONTEXT_TOKENS, config=None, *, p0=
         return row
 
     started = perf_counter()
-    result = discussion.discuss(config, ctx, CancelToken())
+    original_run_tool = discussion.run_tool
+    if p1:
+        seen: set[str] = set()
+        discussion.run_tool = lambda snapshot, name, args, token: deduplicate_tool_result(
+            original_run_tool(snapshot, name, args, token), seen)
+    try:
+        result = discussion.discuss(config, ctx, CancelToken())
+    finally:
+        discussion.run_tool = original_run_tool
     trace = result.trace
     row.update(seconds=round(perf_counter() - started, 3), trace=asdict(trace),
                requests=requests(trace, budget), metrics=summarize(trace),
@@ -121,6 +154,7 @@ def main():
     parser.add_argument("--live", action="store_true", help="Call the configured model (may incur charges)")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--compare-p0", action="store_true", help="Alternate baseline and lookup stopping prompt")
+    parser.add_argument("--compare-p1", action="store_true", help="Alternate baseline and duplicate result filtering")
     parser.add_argument("--output", type=Path, help="New directory. Existing paths are never overwritten")
     parser.add_argument("--input-budget", type=int, default=DEFAULT_DISCUSSION_CONTEXT_TOKENS,
                         help="Diagnostic bands only (default: %(default)s)")
@@ -141,13 +175,16 @@ def main():
     print(run, flush=True)
     incomplete = False
     for iteration in range(1, args.repeat + 1):
+        if args.compare_p0 and args.compare_p1:
+            parser.error("Choose one comparison")
+        compare = "p0" if args.compare_p0 else "p1" if args.compare_p1 else None
         variants = (False, True) if iteration % 2 else (True, False)
-        for name, p0 in product(names, variants if args.compare_p0 else (False,)):
-            row = run_case(name, args.input_budget, config, p0=p0)
+        for name, enabled in product(names, variants if compare else (False,)):
+            row = run_case(name, args.input_budget, config, **({compare: enabled} if compare else {}))
             record = dict(run=run, iteration=iteration, **row)
             suffix = ""
-            if args.compare_p0:
-                record["variant"] = "p0" if p0 else "base"
+            if compare:
+                record["variant"] = compare if enabled else "base"
                 suffix = "-" + record["variant"]
             if args.output:
                 path = args.output / f"{name}-{iteration}{suffix}.json"

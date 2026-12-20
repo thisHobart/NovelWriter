@@ -102,6 +102,19 @@ def test_p0_pairs(tmp_path, monkeypatch):
             assert (base["first_request_hash"] != p0["first_request_hash"]) == CASES[name].tools
 
 
+def test_p1_deduplicates_only_identical_passages():
+    from core.generation.discussion_tools import ToolResult
+
+    first = {"source": {"stage": "chapters", "chapter": 1}, "text": "同一段"}
+    result = ToolResult({"matches": [first, {"source": {"stage": "chapters", "chapter": 2},
+                                               "text": "另一段"}]}, ("one", "two"))
+    seen = {run.digest([first["source"], first["text"]])}
+    filtered = run.deduplicate_tool_result(result, seen)
+    assert [item["text"] for item in filtered.data["matches"]] == ["另一段"]
+    assert filtered.data["deduplicated"] == 1
+    assert filtered.sources == ("two",)
+
+
 def test_answer_cannot_supply_its_own_evidence(monkeypatch):
     from types import SimpleNamespace
 
