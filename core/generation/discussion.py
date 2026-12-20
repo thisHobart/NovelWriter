@@ -143,6 +143,11 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
                     "content_filter": "服务过滤了部分内容",
                     "length": "达到服务端长度上限，返回内容可能不完整",
                 }.get(reply.finish_reason, "")
+                if context.historical_quote:
+                    rendered = None if notice else context.historical_quote.render(reply.text)
+                    if rendered is None:
+                        return finish(notice=notice or "未能回填上轮选段，请在请求记录中核对原始回复")
+                    return finish(text=rendered)
                 return finish(text=reply.text, notice=notice)
             if round_number > MAX_TOOL_ROUNDS:
                 raise ValueError("已达到作品查阅轮数上限，模型仍未给出文字回复")

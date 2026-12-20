@@ -1,9 +1,7 @@
-"""Extract whole author/assistant pairs for the offline history experiment."""
+"""仅对本次发送的历史问答做摘录。保留对话顺序、角色和相邻的作者确认。"""
 
 import re
-from dataclasses import replace
 
-from core.generation.discussion_context import DiscussionContext
 from core.generation.novel import Message
 
 _DECISION = re.compile(r"(?:我|我们)(?:决定|选定|定下|采纳|确认|定)|就定|定稿|撤回|取消|改为|改成|改用|不再采用")
@@ -40,21 +38,19 @@ def _depends_on_previous(question: str) -> bool:
                for clause in re.split(r"[，,。！!；;]", question))
 
 
-def compact_history(ctx: DiscussionContext) -> DiscussionContext:
-    """Keep recent turns verbatim and select relevant earlier turns in source order."""
-    history = ctx.messages[1:-1]
+def compact_history(history: list[Message], question: str) -> list[Message]:
     if len(history) <= 2 * (_RECENT_PAIRS + _OLD_PAIRS) or len(history) % 2:
-        return ctx
+        return history
     pairs = list(zip(history[::2], history[1::2]))
     if any(user.role != "user" or reply.role != "assistant" for user, reply in pairs):
-        return ctx
+        return history
 
     questions = [_author_question(user.content) for user, _ in pairs]
     old_end = len(pairs) - _RECENT_PAIRS
-    # Keep consecutive dependent exchanges together when charging the old-history budget.
+    # 相邻的短确认和它依赖的问答一起计入旧历史预算。
     boundaries = [0, *(index for index in range(1, len(pairs))
                        if not _depends_on_previous(questions[index])), len(pairs)]
-    question_terms = _bigrams(ctx.question)
+    question_terms = _bigrams(question)
     candidates = []
     for start, end in zip(boundaries, boundaries[1:]):
         if start >= old_end:
@@ -74,5 +70,4 @@ def compact_history(ctx: DiscussionContext) -> DiscussionContext:
         if len(indices) + len(group) <= _OLD_PAIRS:
             indices.extend(group)
     retained = [pairs[index] for index in sorted(indices)] + pairs[old_end:]
-    messages = tuple(message for pair in retained for message in pair)
-    return replace(ctx, messages=(ctx.messages[0], _NOTE, *messages, ctx.messages[-1]))
+    return [_NOTE, *(message for pair in retained for message in pair)]

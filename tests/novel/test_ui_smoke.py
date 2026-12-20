@@ -2,6 +2,7 @@
 import json
 import os
 from dataclasses import asdict
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -18,12 +19,12 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox, QP
 from core.common import api_providers as api
 from core.generation import novel_store, text_model
 from core.generation.discussion_tools import tool_specs
-from core.generation.novel import MATERIALS, STAGES
+from core.generation.novel import MATERIALS, STAGES, DiscussionSource, DiscussionTurn, Message
 from core.generation.novel_store import FILENAME, ProjectFile
 from core.generation.writing import display_messages
 from core.gui import theme
 from core.gui.main_window import MainWindow
-from core.gui.pages.novel.content_page import PromptDialog
+from core.gui.pages.novel.content_page import MaterialPreview, PromptDialog
 
 
 def wait(workspace):
@@ -853,3 +854,41 @@ def test_copy_reply_markdown_into_material(workspace, monkeypatch):
     monkeypatch.setattr(QApplication.clipboard(), "setText", copied.append)
     next(b for b in panel.findChildren(QPushButton) if b.text() == "复制整条原文").click()
     assert copied == [raw]
+
+
+def test_discussion_excerpt_and_literal_quote_survive_reopen(workspace, tmp_path, monkeypatch):
+    w = workspace
+    root = tmp_path / "历史引用"
+    begin(w, root)
+    panel = w.revision_panel
+    panel.session.messages.extend([Message("user", "读起来如何？"), Message("assistant", "流畅。")] * 14)
+    source = DiscussionSource("chapters", 2, 4, 5, unsaved=True)
+    text = "　**等等**。\n  # 还有一句。"
+    panel.accept_reply("这句话如何？", "语气急切。", DiscussionTurn(
+        28, "chapters", 2, source.label + "\n" + text, quote_source=source))
+    panel.input.setPlainText("请逐字贴出上轮选段。")
+    before, _ = preview(panel.preview)
+    raw = "**语气急切**\n[[HISTORICAL_QUOTE]]"
+    sent = []
+
+    async def respond(config, messages, token, tools):
+        sent.append(messages)
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop",
+                                                        message=SimpleNamespace(content=raw, tool_calls=[]))])
+
+    monkeypatch.setattr(text_model, "request_chat", respond)
+    panel.send.click()
+    wait(w)
+    trace = w.book.last_discussion
+    assert sent == [[asdict(m) for m in trace.messages]]
+    assert before.startswith(display_messages(trace.messages)) and "历史仅为摘录" in before
+    assert len(trace.messages) <= 27
+    passage = f"{text}\n（当时版本 · {source.label}）"
+    assert panel.session.messages[-1].content == "**语气急切**\n" + passage
+    w.save_button.click()
+    assert w.new_project(tmp_path / "空白作品")
+    assert w.open_project(root)
+    assert len(panel.session.messages) == 32
+    assert w.book.last_discussion.rounds[-1].text == raw
+    assert panel.session.messages[-1].content == "**语气急切**\n" + passage
+    assert any(widget.toPlainText() == passage for widget in panel.findChildren(MaterialPreview, "NovelQuote"))

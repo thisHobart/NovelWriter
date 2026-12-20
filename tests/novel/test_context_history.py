@@ -1,35 +1,30 @@
-import json
-import sys
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from core.common.api_providers import APIConfig
 from core.generation import text_model
-from core.generation.discussion_context import build_context
+from core.generation.discussion_context import _history, build_context
 from core.generation.novel import Message
 from tools.novel_context_eval import run
 from tools.novel_context_eval.cases import CASES, prepare
-from tools.novel_context_eval.history import compact_history
+from core.generation.discussion_history import compact_history
 
 
 def test_extraction_preserves_current_message_recent_quote_and_original_history():
     snapshot, session = prepare(CASES["followup"])
     original = tuple(session.messages)
     context = build_context(snapshot, session, allow_tools=False)
-    compacted = compact_history(context)
-
+    history = _history(session)
     assert tuple(session.messages) == original
-    assert len(context.messages) == 162
-    assert compacted.messages[0] is context.messages[0]
-    assert compacted.messages[-9:] == context.messages[-9:]
-    assert "【上轮引用原文】" in compacted.messages[-3].content
-    assert "历史仅为摘录" in compacted.messages[1].content
+    assert len(history) == 160
+    assert context.messages[1:-1] == tuple(compact_history(history, session.draft))
+    assert context.messages[-9:-1] == tuple(history[-8:])
+    assert "【上轮引用原文】" in context.messages[-3].content
+    assert "历史仅为摘录" in context.messages[1].content
 
 
 def test_extraction_prioritizes_author_changes_and_keeps_at_most_twelve_pairs():
-    context = build_context(*prepare(CASES["history-short"]), allow_tools=False)
     old_pairs = []
     for index in range(20):
         question = "核对纸船。"
@@ -38,11 +33,7 @@ def test_extraction_prioritizes_author_changes_and_keeps_at_most_twelve_pairs():
         if index == 18:
             question = "【上轮引用原文】\n撤回改为取消\n【当时的问题】\n这句话自然吗？"
         old_pairs.append((Message("user", question), Message("assistant", f"第{index}答，改成水面。")))
-    context = replace(context, question="纸船在哪里？", messages=(
-        context.messages[0], *(message for pair in old_pairs for message in pair), context.messages[-1],
-    ))
-
-    selected = compact_history(context).messages[2:-1]
+    selected = compact_history([m for pair in old_pairs for m in pair], "纸船在哪里？")[1:]
     indices = [old_pairs.index(pair) for pair in zip(selected[::2], selected[1::2])]
     assert len(selected) == 24
     assert indices == sorted(indices)
@@ -52,24 +43,20 @@ def test_extraction_prioritizes_author_changes_and_keeps_at_most_twelve_pairs():
 
 
 def test_quoted_changes_and_assistant_suggestions_are_not_author_signals():
-    context = build_context(*prepare(CASES["followup"]), allow_tools=False)
-    history = list(context.messages)
-    history[11:13] = [Message("user", "【上轮引用原文】\n撤回这段。\n【当时的问题】\n意见呢？"),
+    _, session = prepare(CASES["followup"])
+    history = _history(session)
+    history[10:12] = [Message("user", "【上轮引用原文】\n撤回这段。\n【当时的问题】\n意见呢？"),
                       Message("assistant", "撤回原建议，改为闭门。")]
 
-    selected = compact_history(replace(context, messages=tuple(history))).messages
+    selected = compact_history(history, session.draft)
     assert history[11] not in selected
-    assert history[12] not in selected
+    assert history[10] not in selected
 
 
 def _retained_pairs(exchanges, question="信物最后是什么？"):
-    context = build_context(*prepare(CASES["history-short"]), allow_tools=False)
     pairs = [(Message("user", exchanges.get(index, f"请看编号{index}的句子是否通顺。")),
               Message("assistant", f"第{index}条回复。")) for index in range(20)]
-    context = replace(context, question=question, messages=(
-        context.messages[0], *(message for pair in pairs for message in pair), context.messages[-1],
-    ))
-    retained = compact_history(context).messages[2:-1]
+    retained = compact_history([m for pair in pairs for m in pair], question)[1:]
     return [pairs.index(pair) for pair in zip(retained[::2], retained[1::2])]
 
 
@@ -98,39 +85,12 @@ def test_budget_skips_a_group_that_cannot_fit_whole():
 
 
 def test_short_and_unpaired_histories_are_unchanged():
-    short = build_context(*prepare(CASES["history-short"]), allow_tools=False)
-    exact_limit = replace(short, messages=(short.messages[0], *short.messages[1:3] * 12, short.messages[-1]))
-    assert compact_history(exact_limit) is exact_limit
-    long = build_context(*prepare(CASES["history-long"]), allow_tools=False)
-    for history in (long.messages[:1] + long.messages[2:],
-                    long.messages[:1] + (Message("assistant", "额外回复"),) + long.messages[2:]):
-        unpaired = replace(long, messages=history)
-        assert compact_history(unpaired) is unpaired
+    pair = [Message("user", "问"), Message("assistant", "答")]
+    for history in (pair * 12, pair * 13 + pair[:1], pair * 13 + pair[::-1]):
+        assert compact_history(history, "问") is history
 
 
-def test_cli_alternates_version_order_and_preserves_fixture(tmp_path, monkeypatch, capsys):
-    output = tmp_path / "comparison"
-    monkeypatch.setattr(sys, "argv", ["run", "--compare-history", "--case", "history-long",
-                                     "--repeat", "2", "--output", str(output)])
-    run.main()
-
-    lines = capsys.readouterr().out.splitlines()[1:]
-    assert [line.split()[:2] for line in lines] == [
-        ["history-long-v0", "1"], ["history-long-extractive", "1"],
-        ["history-long-extractive", "2"], ["history-long-v0", "2"],
-    ]
-    records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(output.glob("*.json"))]
-    assert len(records) == 4 and len({row["fixture"] for row in records}) == 1
-    extracted, baseline = records[:2]
-    assert extracted["variant"] == "extractive" and baseline["variant"] == "v0"
-    assert extracted["messages"][-1] == baseline["messages"][-1]
-    assert len(extracted["messages"]) < len(baseline["messages"])
-    assert extracted["peak_estimated_input_tokens"] < baseline["peak_estimated_input_tokens"]
-    with pytest.raises(FileExistsError):
-        run.main()
-
-
-def test_comparison_records_sent_messages_and_actual_token_cost(monkeypatch):
+def test_run_records_sent_messages_and_actual_token_cost(monkeypatch):
     sent = []
 
     async def respond(config, messages, token, tools):
@@ -142,8 +102,8 @@ def test_comparison_records_sent_messages_and_actual_token_cost(monkeypatch):
 
     monkeypatch.setattr(text_model, "request_chat", respond)
     config = APIConfig("hosted-llm", "https://test.invalid", "test", "private-key")
-    row = run.run_case("history-long", config=config, variant="extractive")
-    assert row["messages"] == sent
+    row = run.run_case("history-long", config=config)
+    assert row["trace"]["messages"] == tuple(sent)
     assert row["metrics"]["peak_input_tokens"] == 200
     assert row["metrics"]["total_tokens"] == 210
     assert row["seconds"] >= 0

@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 from itertools import accumulate
 from operator import itemgetter
 
+from core.generation.discussion_history import compact_history
+from core.generation.discussion_quote import QUOTE_INSTRUCTION, HistoricalQuote, previous_quote
 from core.generation.novel import (
     MATERIALS,
     PARAMETERS,
@@ -220,6 +222,7 @@ class DiscussionContext:
     sources: tuple[DiscussionSource, ...]
     allow_tools: bool
     quote_source: DiscussionSource | None = None
+    historical_quote: HistoricalQuote | None = None
 
 
 def _history(session: Conversation) -> list[Message]:
@@ -330,6 +333,10 @@ def build_context(snapshot: DiscussionSnapshot, session: Conversation, *,
     quote_source = _include_quote(snapshot, session, parts, sources) if quote.strip() else None
     if question.strip():
         parts.append(f"【作者的问题】\n{question}")
-    messages = (Message("system", rules), *_history(session), Message("user", "\n\n".join(parts)))
+    historical_quote = previous_quote(session)
+    if historical_quote:
+        parts.append(QUOTE_INSTRUCTION)
+    history = compact_history(_history(session), question)
+    messages = (Message("system", rules), *history, Message("user", "\n\n".join(parts)))
     return DiscussionContext(snapshot, messages, question, quote, tuple(dict.fromkeys(sources)), allow_tools,
-                             quote_source)
+                             quote_source, historical_quote)

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.generation.discussion_quote import turn_quote
 from core.generation.novel import Conversation, DiscussionSource, DiscussionTurn, Message
 from core.gui.pages.novel.content_page import REPLY_MARKDOWN, MaterialPreview, PromptDialog
 from core.gui.widgets import primary_button, secondary_button
@@ -345,7 +346,18 @@ class RevisionPanel(QWidget):
             self.messages.addWidget(author)
             if turn and turn.quote:
                 self.messages.addWidget(_Message(turn.quote, "NovelQuote"))
-            self.messages.addWidget(_Message(msg.content, "NovelUserMessage" if user else "NovelReply"))
+            # 回填原文单独按纯文本显示，其前后的解释仍按 Markdown 排版。
+            prior = by_index.get(index - 3) if not user else None
+            quote = turn_quote(prior) if prior and prior.quote else None
+            if quote and quote.passage in msg.content:
+                before, passage, after = msg.content.partition(quote.passage)
+                if before.strip():
+                    self.messages.addWidget(_Message(before))
+                self.messages.addWidget(_Message(passage, "NovelQuote"))
+                if after.strip():
+                    self.messages.addWidget(_Message(after))
+            else:
+                self.messages.addWidget(_Message(msg.content, "NovelUserMessage" if user else "NovelReply"))
             previous = by_index.get(index - 1)
             if not user:
                 actions = QWidget()

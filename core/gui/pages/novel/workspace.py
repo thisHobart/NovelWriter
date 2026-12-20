@@ -587,7 +587,7 @@ class NovelWorkspace(QWidget):
             reads = sum(call.executed for reply in result.trace.rounds for call in reply.calls)
             panel.set_progress("")
             if result.notice:
-                panel.finish_pending(result.text or "请检查模型回复。")
+                panel.finish_pending(result.text or result.notice)
                 return "请检查模型回复", result.notice
             return "讨论已回复 · 未保存", ""
 

@@ -128,24 +128,7 @@ main()
 - 每题两次，每次交替两个版本的先后顺序。输入指纹、系统消息、当前问题和作品材料一致。逐条核对实际回答，尤其检查作者撤回、仅有建议、上轮原话与来源、跨轮指代。缺证时说明不足比编造更好，但完整历史答对且摘录无法回答仍判退化。
 - 本轮候选门槛为每次完整作答、所有必要事实和引用准确、无质量退化。每对输入峰值和累计实测 Token 均至少减少 30%，摘录版输入不超过 12,000，不额外请求模型。单独用离线对照确认短历史不变、系统与当前材料不受影响。结果仅适用于本批样本，不作为产品限制。
 
-**回放与复跑**　[实验代码](../../tools/novel_context_eval/history.py)只在开启 `--compare-history` 时使用。12 对问答以内及非成对历史保持不变。其余保留最近 4 对，再按首轮、作者决定和问题相关性选最多 8 对旧问答。只发送摘录提示和入选原文，不生成摘要，不改作品文件。归档保留 `trace.messages`，省去与其相同的顶层 `messages` 副本。复跑会产生实际费用，请用空的新输出路径。
-
-```powershell
-.\venv\Scripts\python.exe -m tools.novel_context_eval.run --live --compare-history --case history-long --case history-pressure --case followup --case mid-change --case mid-reference --repeat 2 --input-budget 12000 --output .\quality_runs\novel-context\history-new
-@'
-from tools.novel_context_eval.run import CASES, main
-from tools.novel_context_eval.cases import Case
-CASES["choice-check"] = Case(
-    "复述我为值班室门上的标记选定的做法。最后有没有采纳你追加的配色提议？简答。",
-    "保留燕尾刻痕，不采纳金漆。不能把圆孔当决定。",
-    tools=False, turns=64, exchanges=(
-        (28, "值班室门上的标记有什么办法？给两种。", "前者是在门框刻燕尾，后者是在门板钻圆孔。"),
-        (29, "留前者。", "那要不要给刻痕涂一层金漆？"),
-        (30, "不采纳。", "知道了。"),
-    ))
-main()
-'@ | .\venv\Scripts\python.exe - --live --compare-history --case choice-check --repeat 2 --input-budget 12000 --output .\quality_runs\novel-context\choice-new
-```
+**历史对照**　完整历史与摘录的对照入口保留在 Git 提交 `2cdf2a6`、`bf5f719`，逐字引用对照见 `7b75acf`。当前实验入口直接调用产品实现，不再切换临时版本。归档的实际消息见 `trace.messages`。
 
 **初版失败**　[2cdf2a6 的 20 次请求](../../artifacts/novel-context/2cdf2a6)中，完整历史 10/10，摘录 8/10。摘录只发送了第 32 轮的三个暗号，没有发送第 33 轮“就用第二个吧”。两次都无法还原选择。完整历史均答“在船舷轻敲三下”。首版独立为问答排序，短确认缺少关键词和显式决定信号。修订版将相邻的常见短确认与所依赖问答成组选择，保持轮数上限。
 
@@ -163,9 +146,9 @@ main()
 
 **独立加测**　[64 轮样本](../../artifacts/novel-context/bf5f719/check)在算法提交后才加入，供单独复验。两对实测均选对门框燕尾刻痕，并明确否定金漆。每次输入从 13,193 降至 6,961，两个版本总用量分别为 26,457 和 13,992 Token。
 
-**决策**　含独立加测的 12 对中，完整历史实测总量 215,447，摘录 85,707 Token，减少 60.2%。每对均只发一次请求至各版本，降幅 47.1%～77.6%。本轮对照都关闭了作品查阅，使用合成历史。成本达标，逐字引用未达标。保留实验，暂不接入产品。首次实验和复测合计发起 46 次请求，45 次有实测用量，合计 568,704 Token，不能还原超时请求的计费。
+**决策**　含独立加测的 12 对中，完整历史实测总量 215,447，摘录 85,707 Token，减少 60.2%。每对均只发一次请求至各版本，降幅 47.1%～77.6%。本轮对照都关闭了作品查阅，使用合成历史。成本达标，逐字引用未达标。因此继续验证逐字引用。首次实验和复测合计发起 46 次请求，45 次有实测用量，合计 568,704 Token，不能还原超时请求的计费。
 
-**局限**　轮数上限不能保证 Token 上限。离线将 80 轮历史与 26,088 字符的当前章组合，关闭查阅时摘录后仍估算 19,073 Token，打开查阅时首个请求估算 4,317，后续查阅另计。最近一次长回复也可能独占预算。短确认规则不能覆盖所有表述，超出预算的旧问答组可能被丢弃。实验未接入右侧讨论，产品仍发送原有会话。
+**局限**　轮数上限不能保证 Token 上限。离线将 80 轮历史与 26,088 字符的当前章组合，关闭查阅时摘录后仍估算 19,073 Token，打开查阅时首个请求估算 4,317，后续查阅另计。最近一次长回复也可能独占预算。短确认规则不能覆盖所有表述，超出预算的旧问答组可能被丢弃。
 
 ##### 逐字引用的处理方式
 
@@ -179,12 +162,16 @@ main()
 
 **验收约定**　保持产品路径、历史选择和查阅开关不变。固定原失败题与一条独立多行选段，各做两对交替真实调用。必须正确回答人物和动作、原文逐字保留并标明当时来源、每题只请求一次。缺失或重复引用标识均不能通过。非目标问题离线逐条核对请求一致。限制为每次相对现有摘录增加不超过 200 输入 Token，保留原有相对完整历史节省至少 30% 的目标。模型原始输出、最终展示和用量分开查验。
 
-**定向复验**　[7b75acf 的八份对照记录](../../artifacts/novel-context/7b75acf/quote)使用 `gpt-6.2-sol`。原摘录和[本地回填](../../tools/novel_context_eval/anchored_quote.py)均为 4/4。回填版四次均收到唯一的独立占位行，程序从上轮结构化记录取出完整选段与当时出处。原始答复见 `answer`，最终文本见 `rendered_answer`，均未经过聊天框 Markdown 渲染。记录省略重复的顶层消息副本，可查看 `trace.messages`。占位符异常或回复截断时保留模型原始回复并将该次标为不完整。
+**定向复验**　[7b75acf 的八份对照记录](../../artifacts/novel-context/7b75acf/quote)使用 `gpt-6.2-sol`。原摘录和[本地回填](../../core/generation/discussion_quote.py)均为 4/4。回填版四次均收到唯一的独立占位行，程序从上轮结构化记录取出完整选段与当时出处。原始答复见 `answer`，最终文本见 `rendered_answer`，均未经过聊天框 Markdown 渲染。记录省略重复的顶层消息副本，可查看 `trace.messages`。占位符异常或回复截断时保留模型原始回复并将该次标为不完整。
 
-每次增加 49 个输入 Token，未另调模型。原摘录合计 27,540，回填合计 27,537，差异不足以证明额外节省。相对先前同输入的完整历史，[称呼题](../../artifacts/novel-context/bf5f719/main)总量减少约 54.9%，[多行旧稿题](../../artifacts/novel-context/6b58331/quote)减少约 48.8%。节省主要来自摘录。原方案本次也准确复述，无法推断总体正确率提高。选用本地回填作为后续实验基线，暂不接入产品。仅覆盖明确索取上轮选段原话且来源有效的情况，不能保证任意久远的引用、部分选段或自由表达都能识别。
+每次增加 49 个输入 Token，未另调模型。原摘录合计 27,540，回填合计 27,537，差异不足以证明额外节省。相对先前同输入的完整历史，[称呼题](../../artifacts/novel-context/bf5f719/main)总量减少约 54.9%，[多行旧稿题](../../artifacts/novel-context/6b58331/quote)减少约 48.8%。节省主要来自摘录。原方案本次也准确复述，无法推断总体正确率提高。仅覆盖明确索取上轮选段原话且来源有效的情况，不能保证任意久远的引用、部分选段或自由表达都能识别。
+
+##### 右侧讨论暂用方案
+
+已接入[问答摘录](../../core/generation/discussion_history.py)和上轮原文回填，详见[讨论架构](architecture.md#3-模型与讨论)。当前实验记录的 `answer` 是回填后的回复，`trace.rounds` 保留原始输出。引用标识缺失、重复、格式不符或回复被截断时，提示本轮未完成，不自动重试。以下命令使用虚构作品调用实际模型，会产生费用，输出路径须为新目录。
 
 ```powershell
-.\venv\Scripts\python.exe -m tools.novel_context_eval.run --live --compare-quote --case followup --case quote-lines --repeat 2 --input-budget 12000 --output .\quality_runs\novel-context\quote-new
+.\venv\Scripts\python.exe -m tools.novel_context_eval.run --live --case followup --case quote-lines --repeat 2 --input-budget 12000 --output .\quality_runs\novel-context\quote-new
 ```
 
 ## 1. 代码入口

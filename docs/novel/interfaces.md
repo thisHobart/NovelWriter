@@ -26,7 +26,7 @@
 | `chapter_plan(text, chapter)` | 识别行首「第 1 章 标题」、相应 Markdown 标题及旧稿的「【第 1 章场景】」。保留公共说明和同章大纲、场景。存在明确分章却找不到目标时提示补齐。没有可识别章号时原样使用整份规划 |
 | `generated_chapter_text(text)` | 仅在新正文回复进入编辑区时，去除整篇外层的常见代码围栏、行首标题井号和成对的加粗星号。保留自然段与缩进。旧稿、作者编辑和讨论均不经过此处理 |
 | `DiscussionSnapshot.copy(book, saved, stage, chapter)` | 从编辑缓冲复制不可变的作品资料，按已保存内容标记未保存位置。章节和材料行号按原文计算 |
-| `build_context(snapshot, session, allow_tools=...)` | 构建系统规则、作品参数、讨论对象、标题目录、历史问答和本轮引用与问题。开启查阅时由工具按需读取原文。关闭查阅时附带当前页，正文页另含本章规划。允许缺项与空问题预览 |
+| `build_context(snapshot, session, allow_tools=...)` | 构建系统规则、作品参数、讨论对象、标题目录、历史问答摘录和本轮引用与问题。可选的 `historical_quote` 只在明确追问上轮选段原话且来源有效时保存发送时的选段副本。开启查阅时由工具按需读取原文。关闭查阅时附带当前页，正文页另含本章规划。允许缺项与空问题预览 |
 | `discuss(config, context, token, progress)` | 调用对话模型，按开关发送工具定义。返回最终回复、来源、逐次用量和请求记录。工具关闭时仅发一次文字请求 |
 | `display_messages(messages)` | 加上角色标识供只读展示。角色标识与窗口中的模型、用量信息不进入正文提示词 |
 | `complete(config, messages, token)` | 工作线程执行一次对话请求，返回 `Reply(text, request)`。`notice` 提示空文、过滤或达到服务端长度上限。停止时抛出 `GenerationCancelled` |
@@ -85,6 +85,8 @@
 | `total_tokens`、`missing_usage` | 作品累计实际 Token 和没有可确认总量的请求次数 |
 
 `RequestRecord` 保存 `messages`、`provider`、`model`、`returned_model`、`usage`、`finish_reason` 和可选 `estimated_total`。每条消息含 `role`、`content`。实际提示词可能包含先前保存的全文，分发样稿前须同时检查正文、讨论与请求记录。密钥与服务地址留在[公共配置](../interfaces.md#3-配置与通知)。
+
+历史摘录只改变请求消息。`conversations` 保存完整会话和回填后的回复，`last_discussion.rounds` 保留模型原始回复，包括回填前的占位行。无需新增作品字段。
 
 早期 `NovelWriter/1` 缺少 `last_discussion` 和 `turns` 时按空记录加载。一次讨论的后续模型请求复用首个请求的消息，再依次附加前一响应的工具调用以及返回。记录只保存这些新增消息，连接配置和模型内部推理不落盘。
 
