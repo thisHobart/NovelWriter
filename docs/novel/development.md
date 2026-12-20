@@ -174,6 +174,8 @@ main()
 .\venv\Scripts\python.exe -m tools.novel_context_eval.run --live --case followup --case quote-lines --repeat 2 --input-budget 12000 --output .\quality_runs\novel-context\quote-new
 ```
 
+**接入复测**　[212b8a5 的两次真实请求](../../artifacts/novel-context/212b8a5)均由 gpt-6.2-sol 返回，每题一次。两题的选段和当时出处均与本地记录一致，分别使用 6,843 和 6,864 输入 Token。第一题解释使用原文称呼“沈师傅”，未写出判据中的全名“沈青”。第二题保留换行、缩进和未保存标识。此处只确认原文回填，不据此推断人物识别的准确率。
+
 ## 1. 代码入口
 
 | 要改的内容 | 位置 |
