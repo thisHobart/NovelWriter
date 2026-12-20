@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
-from openai import APIConnectionError, APIStatusError, APITimeoutError
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 from core.common import api_probe, api_providers, api_settings
 
@@ -24,20 +24,54 @@ def api_failure(kind):
 
 
 @pytest.mark.parametrize("kind", [AttributeError, "timeout", 401])
-def test_connection_probe_exposes_original_sdk_or_program_error(monkeypatch, kind):
+@pytest.mark.parametrize("protocol", ["responses", "chat"])
+def test_connection_probe_exposes_original_sdk_or_program_error(monkeypatch, kind, protocol):
     failure = api_failure(kind)
     client_factory = MagicMock()
     client = client_factory.return_value.__enter__.return_value
-    client.chat.completions.create.side_effect = failure
+    endpoint = client.responses if protocol == "responses" else client.chat.completions
+    endpoint.create.side_effect = failure
     monkeypatch.setattr(api_providers, "OpenAI", client_factory)
-    config = api_providers.APIConfig("hosted-llm", "https://example.test/v1", "test-model", "test-key")
+    config = api_providers.APIConfig("hosted-llm", "https://example.test/v1", "test-model", "test-key", protocol)
 
     with pytest.raises(type(failure)) as caught:
         api_probe.probe_connection(config)
 
     assert caught.value is failure
-    assert client.chat.completions.create.call_count == 1
+    assert client.chat.completions.create.call_count + client.responses.create.call_count == 1
     assert client_factory.call_args.kwargs["max_retries"] == 0
+
+
+@pytest.mark.parametrize("protocol", ["responses", "chat"])
+def test_probe_endpoint_body_and_usage_follow_the_form(monkeypatch, protocol):
+    sent = []
+
+    def respond(request):
+        sent.append((request.url.path, json.loads(request.content)))
+        if protocol == "responses":
+            return httpx.Response(200, json={
+                "id": "resp-1", "model": "actual", "object": "response", "status": "completed",
+                "output": [{"type": "message", "role": "assistant",
+                            "content": [{"type": "output_text", "text": "OK"}]}],
+                "usage": {"input_tokens": 5, "output_tokens": 1},
+            })
+        return httpx.Response(200, json={
+            "id": "chat-1", "model": "actual", "object": "chat.completion",
+            "choices": [{"message": {"role": "assistant", "content": "OK"}}],
+            "usage": {"total_tokens": 6},
+        })
+
+    monkeypatch.setattr(api_providers, "OpenAI", lambda **options: OpenAI(
+        http_client=httpx.Client(transport=httpx.MockTransport(respond)), **options))
+    config = api_providers.APIConfig("hosted-llm", "https://example.test/v1", "writer", "key", protocol)
+    probe = api_probe.probe_connection(config)
+    assert probe.returned_model == "actual" and probe.total_tokens == 6
+    if protocol == "responses":
+        assert sent == [("/v1/responses", {"model": "writer", "input": "Reply OK",
+                                           "max_output_tokens": 16, "store": False})]
+    else:
+        assert sent == [("/v1/chat/completions", {"model": "writer", "max_tokens": 2,
+                                                 "messages": [{"role": "user", "content": "Reply OK"}]})]
 
 
 def test_configuration_distinguishes_missing_corrupt_and_unreadable_files(tmp_path, monkeypatch):
@@ -75,7 +109,7 @@ def test_short_video_sdk_request_has_no_application_deadline(monkeypatch):
 
     from core.short_video.v2.llm import ScriptLLM
 
-    config = api_providers.APIConfig("hosted-llm", "https://example.test/v1", "test-model", "test-key")
+    config = api_providers.APIConfig("hosted-llm", "https://example.test/v1", "test-model", "test-key", "chat")
     client_factory = MagicMock()
     client = client_factory.return_value.__aenter__.return_value
     client.chat.completions.create = AsyncMock(return_value=SimpleNamespace(

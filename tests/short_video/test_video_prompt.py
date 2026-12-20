@@ -222,8 +222,9 @@ def test_generation_review_revision_preserves_shot_text_and_saves_binding(ready)
     assert MediaRepository(repository.output_dir).jobs() == []
 
 
+@pytest.mark.parametrize("protocol", ["responses", "chat"])
 def test_video_generation_repair_and_revision_send_selected_image_bytes_only_to_generator(
-    ready, monkeypatch, capsys
+    ready, monkeypatch, capsys, protocol
 ):
     import base64
     import json
@@ -241,8 +242,12 @@ def test_video_generation_repair_and_revision_send_selected_image_bytes_only_to_
         workflow_id="minimax-first-last",
         parameters={},
     )
-    generator = api_providers.APIConfig("offline", "https://generate.test/v1", "vision", "vision-key")
-    reviewer = api_providers.APIConfig("hosted-llm", "https://review.test/v1", "text", "text-key")
+    generator = api_providers.APIConfig(
+        "offline", "https://generate.test/v1", "vision", "vision-key", protocol=protocol
+    )
+    reviewer = api_providers.APIConfig(
+        "hosted-llm", "https://review.test/v1", "text", "text-key", protocol="chat"
+    )
     monkeypatch.setattr(api_providers, "get_config", lambda _: generator)
     monkeypatch.setattr(service_settings, "get_review_config", lambda _: reviewer)
     monkeypatch.setenv("NOVELWRITER_LLM_TRACE", "1")
@@ -262,8 +267,19 @@ def test_video_generation_repair_and_revision_send_selected_image_bytes_only_to_
 
     def handler(request):
         payload = json.loads(request.content)
-        calls.append((request.url.host, payload["messages"][0]["content"]))
         assert "data:image/" not in repository.path.read_text(encoding="utf-8")
+        if request.url.host == "generate.test" and protocol == "responses":
+            assert request.url.path == "/v1/responses"
+            assert payload["store"] is False and payload["max_output_tokens"] == 8192
+            assert "messages" not in payload and "stream" not in payload
+            calls.append((request.url.host, payload["input"][0]["content"]))
+            return httpx.Response(200, json={
+                "id": "resp", "object": "response", "model": payload["model"], "status": "completed",
+                "output": [{"type": "message", "role": "assistant",
+                            "content": [{"type": "output_text", "text": next(outputs)}]}],
+            })
+        assert request.url.path == "/v1/chat/completions"
+        calls.append((request.url.host, payload["messages"][0]["content"]))
         return httpx.Response(200, json={
             "id": "reply", "object": "chat.completion", "created": 1, "model": payload["model"],
             "choices": [{"index": 0, "message": {"role": "assistant", "content": next(outputs)},
@@ -284,9 +300,15 @@ def test_video_generation_repair_and_revision_send_selected_image_bytes_only_to_
     labels = ["<Picture 1>", "首帧图片", "尾帧图片"]
     assert len(parts) == 1 + 2 * len(labels)
     for label, image, caption, attachment in zip(labels, (first, second, first), parts[1::2], parts[2::2]):
-        assert caption["type"] == "text" and label in caption["text"]
-        assert attachment["type"] == "image_url"
-        mime, data = attachment["image_url"]["url"].split(",", 1)
+        assert label in caption["text"]
+        if protocol == "responses":
+            assert caption["type"] == "input_text"
+            assert attachment["type"] == "input_image" and attachment["detail"] == "auto"
+            url = attachment["image_url"]
+        else:
+            assert caption["type"] == "text" and attachment["type"] == "image_url"
+            url = attachment["image_url"]["url"]
+        mime, data = url.split(",", 1)
         assert mime == "data:image/png;base64"
         assert base64.b64decode(data) == media.resolve(image["relative_path"]).read_bytes()
     assert calls[1][1][1:] == calls[3][1][1:] == parts[1:]

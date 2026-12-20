@@ -72,7 +72,7 @@ def parse_access_request(text: str, context: DiscussionContext, clean: Callable[
             raise ValueError
         return result
 
-    message = "查阅申请格式不完整，未启用工具。可在请求记录中核对原始回复。"
+    message = "查阅申请格式不完整，未启用工具。请重新发送问题。"
     try:
         data = json.loads(raw, object_pairs_hook=unique)
     except (ValueError, RecursionError):

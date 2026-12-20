@@ -5,7 +5,7 @@ the model-service addresses and keys both features use; only this module reads o
 """
 from __future__ import annotations
 
-from core.common.api_providers import APIConfig
+from core.common.api_providers import DEFAULT_PROTOCOL, APIConfig, checked_protocol
 from core.common.api_settings import (
     DEFAULT_MODELS,
     DEFAULT_URLS,
@@ -67,17 +67,19 @@ def get_image_config() -> APIConfig:
 
 def review_form_values(provider: str) -> dict[str, str]:
     values = _review().get("providers", {}).get(provider)
-    return dict(values) if values else {
-        "base_url": DEFAULT_URLS[provider], "api_key": "", "model": DEFAULT_MODELS[provider],
-    }
+    if values:
+        return {**values, "protocol": checked_protocol(values.get("protocol", DEFAULT_PROTOCOL))}
+    return {"base_url": DEFAULT_URLS[provider], "api_key": "", "model": DEFAULT_MODELS[provider],
+            "protocol": DEFAULT_PROTOCOL}
 
 
 def image_form_values(provider: str = "hosted-llm") -> dict[str, str]:
     return dict(_image() or {"base_url": "", "api_key": "", "model": ""})
 
 
-def save_review(provider: str, base_url: str, api_key: str, model: str) -> None:
-    values = saved_values(provider, base_url, api_key, model)
+def save_review(provider: str, base_url: str, api_key: str, model: str,
+                protocol: str = DEFAULT_PROTOCOL) -> None:
+    values = saved_values(provider, base_url, api_key, model, protocol)
     review = _review() or {"provider": provider, "providers": {}}
     review["provider"] = provider
     review["providers"][provider] = values
@@ -85,4 +87,5 @@ def save_review(provider: str, base_url: str, api_key: str, model: str) -> None:
 
 
 def save_image(provider: str, base_url: str, api_key: str, model: str) -> None:
-    write_section("image", saved_values(provider, base_url, api_key, model))
+    values = saved_values(provider, base_url, api_key, model)
+    write_section("image", {name: values[name] for name in FIELDS})

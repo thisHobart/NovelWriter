@@ -92,7 +92,7 @@ def test_off_switch_experiment_uses_limited_answer_without_grant(monkeypatch):
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text), finish_reason="stop")])
 
     monkeypatch.setattr(text_model, "request_chat", respond)
-    config = APIConfig("hosted-llm", "https://test.invalid", "test", "private-key")
+    config = APIConfig("hosted-llm", "https://test.invalid", "test", "private-key", "chat")
     row = run.run_case("no-access", config=config)
     assert row["state"] == "review" and "未给出编号" in row["answer"]
     assert row["metrics"]["executed_calls"] == 0 and row["metrics"]["attempts"] == 1
@@ -150,7 +150,7 @@ def test_answer_cannot_supply_its_own_evidence(monkeypatch):
         return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")])
 
     monkeypatch.setattr(text_model, "request_chat", respond)
-    config = APIConfig("hosted-llm", "https://test.invalid", "test", "private-key")
+    config = APIConfig("hosted-llm", "https://test.invalid", "test", "private-key", "chat")
     row = run.run_case("chain", config=config)
     assert row["state"] == "review" and row["metrics"]["total_tokens"] is None
     assert not any(item["literal_present"] for item in row["evidence"])

@@ -1,4 +1,4 @@
-"""Transparent capture at the real SDK and local frame-tool boundaries."""
+"""Capture text service requests and local frame-tool calls for either protocol."""
 
 from __future__ import annotations
 
@@ -16,10 +16,9 @@ from unittest.mock import patch
 
 import httpx
 from openai import AsyncOpenAI
-from openai.resources.chat.completions import AsyncCompletions
 from openai.types.chat import ChatCompletion
 
-from core.common import api_providers
+from core.common import api_protocol, api_providers
 from core.short_video.v2.frame_agent import FrameAgent
 
 
@@ -120,23 +119,23 @@ class Capture:
 
     @contextmanager
     def installed(self) -> Iterator[None]:
-        send = AsyncCompletions.create
+        send = api_protocol.create_completion
         invoke_tool = FrameAgent._call
         make_client = api_providers.AsyncOpenAI
 
         async def observed_create(
-            client: AsyncCompletions, *args: Any, **kwargs: Any
+            client: AsyncOpenAI, config: api_providers.APIConfig, messages: list[dict], **kwargs: Any
         ) -> ChatCompletion:
-            messages = list(kwargs["messages"])
             self._record_tool_output_messages(messages)
             entry = {
                 "index": len(self.requests) + 1,
                 "messages": capture_messages(messages),
-                "tools": deepcopy(kwargs.get("tools", [])),
-                "model": kwargs["model"],
+                "tools": deepcopy(kwargs.get("tools") or []),
+                "model": config.model,
+                "protocol": config.protocol,
                 "temperature": kwargs.get("temperature"),
                 "max_tokens": kwargs.get("max_tokens"),
-                "extra_body": deepcopy(kwargs.get("extra_body")),
+                "extra_body": api_providers.request_options(config.provider),
                 "response": None,
                 "error": None,
             }
@@ -144,7 +143,7 @@ class Capture:
             start = monotonic()
             try:
                 async with asyncio.timeout(self.timeout):
-                    result = await send(client, *args, **kwargs)
+                    result = await send(client, config, messages, **kwargs)
                 choice = result.choices[0]
                 # The application consumes the first choice. Preserve its final text and tools.
                 response = choice.message.model_dump(
@@ -195,7 +194,7 @@ class Capture:
             )
 
         with ExitStack() as patches:
-            patches.enter_context(patch.object(AsyncCompletions, "create", new=observed_create))
+            patches.enter_context(patch.object(api_protocol, "create_completion", new=observed_create))
             patches.enter_context(patch.object(FrameAgent, "_call", new=observed_tool))
             if self.direct:
                 patches.enter_context(patch.object(api_providers, "AsyncOpenAI", new=direct_client))

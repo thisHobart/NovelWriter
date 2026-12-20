@@ -27,16 +27,41 @@
 | `generated_chapter_text(text)` | 仅在新正文回复进入编辑区时，去除整篇外层的常见代码围栏、行首标题井号和成对的加粗星号。保留自然段与缩进。旧稿、作者编辑和讨论均不经过此处理 |
 | `DiscussionSnapshot.copy(book, saved, stage, chapter)` | 从编辑缓冲复制不可变的作品资料，按已保存内容标记未保存位置。章节和材料行号按原文计算 |
 | `build_context(snapshot, session, allow_tools=...)` | 构建系统规则、作品参数、讨论对象、标题目录、历史问答摘录和本轮引用与问题。可选的 `historical_quote` 只在明确追问上轮选段原话且来源有效时保存发送时的选段副本。开启查阅时由工具按需读取原文。关闭查阅时附带当前页，正文页另含本章规划。允许缺项与空问题预览 |
-| `discuss(config, context, token, progress)` | 调用对话模型，按开关发送工具定义。返回答复或查阅申请、来源、逐次用量和请求记录。工具关闭时先发一次无工具请求 |
+| `discuss(config, context, token, progress, *, on_lookup=...)` | 调用对话模型，按开关发送工具定义。返回答复或查阅申请、来源和逐次用量。工具关闭时先发一次无工具请求 |
 | `display_messages(messages)` | 加上角色标识供只读展示。角色标识与窗口中的模型、用量信息不进入正文提示词 |
-| `complete(config, messages, token)` | 工作线程执行一次对话请求，返回 `Reply(text, request)`。`notice` 提示空文、过滤或达到服务端长度上限。停止时抛出 `GenerationCancelled` |
+| `complete(config, messages, token, *, progress=None)` | 工作线程执行一次对话请求，返回 `Reply(text, request)`。可选回调报告请求状态。`notice` 提示空文、过滤或达到服务端长度上限。停止时抛出 `GenerationCancelled` |
 | `Novel.record(key, request)` | 更新目标最近一次请求、作品最近请求键、实测累计或用量缺失次数。不创建稿件版本 |
+
+### 模型协议与过程反馈
+
+`APIConfig.protocol` 使用 `responses` 或 `chat`。公共适配层根据该字段发送 Responses API 或 Chat Completions 请求。Responses 请求使用 `input`、`store=false` 和 Responses 工具格式，Chat 请求使用 `messages` 和 Chat 工具格式。两者都转换为项目内部的文本、工具调用、用量和结束状态。
+
+连接配置保存 `protocol` 字段。旧服务记录缺少该字段时按 `responses` 读取。正式请求不会自动切换协议。
+
+- 工作区通过生成条件检查后显示「正在发送请求」。`complete` 在创建 SDK 请求任务后调用 `progress("正在请求模型")`。工作区补充目标名称，完整内容写入编辑区后才显示「已生成 · 未保存」。底栏的 `set_summary` 只保存一条短提示，传空字符串清除。
+- `discuss` 和 `continue_with_tools` 通过 `progress(text, -1)` 报告当前动作，通过 `on_lookup(outcome)` 单独报告一条中文查阅结果。讨论面板以任务标识核对结果。授权决定、最终答复和异常沿用讨论结果处理。
+- 进度不传递完整提示词、原始工具参数、搜索词、密钥、服务地址或整段作品正文。两类进度均不改变业务返回值与作品文件格式。
+
+AI 讨论事件中的工具名称使用中文展示名称。内部名称与展示名称的对应关系如下。
+
+| 内部工具 | 面向作者的展示示例 |
+|---|---|
+| `get_work_overview` | 正在查看作品目录 |
+| `read_material` | 正在查阅世界设定、人物设计或正文文笔风格等指定材料 |
+| `read_chapter` | 正在查阅第 3 章正文 |
+| `read_chapter_plan` | 正在查看第 3 章规划 |
+| `search_work` | 正在搜索作品内容 |
+| `read_passage` | 正在读取第 3 章正文第 5–9 行 |
+
+工具展示文本由调用参数生成具体材料范围。内部工具名称用于模型协议、参数校验和测试。搜索结果按本次返回的匹配段落计数。跳过重复请求或参数校验失败时，不显示已读到材料。
+
+### 生成输入与模型配置
 
 `parameters` 为手填页。依次用 `world`、`characters`、`structure`、`scenes` 标识四份材料，前一项和更早的材料是后一项的输入。`chapters` 必须指定正整数章号，生成第 N 章时，N 大于 1 还需已保存的第 N−1 章。早于 N 的非空已保存正文按章号升序完整加入消息。
 
-界面准备生成或预览时先对照当前编辑与已保存副本。作品未保存，或必要参数、上游材料及相关前文有未保存修改时，先提示作者保存。预览不会执行网络请求。参数和材料不变时，发送与预览使用相同的消息构建函数。已发送的消息按当时的记录回看。
+界面准备生成或预览时先对照当前编辑与已保存副本。作品未保存，或必要参数、上游材料及相关前文有未保存修改时，先提示作者保存。预览不会执行网络请求。参数和材料不变时，发送与预览使用相同的消息构建函数。已发送的消息只用于当前会话和必要的提示词预览，不提供独立的完整过程查看。
 
-公共层通过 `get_config(provider)` 提供接口地址、模型和密钥。调用 `AsyncOpenAI` 时关闭 SDK 自动重试，沿用 `request_options(provider)` 中的官方服务选项。生成和讨论均不指定输出 Token 上限，不按估算删减输入。服务异常按类型和 HTTP 状态提示，不在错误消息中回显服务响应正文。
+公共层通过 `get_config(provider)` 提供接口地址、协议、模型和密钥。调用 `AsyncOpenAI` 时关闭 SDK 自动重试，沿用 `request_options(provider)` 中的官方服务选项。生成和讨论均不指定输出 Token 上限，不按估算删减输入。服务异常按类型和 HTTP 状态提示，不在错误消息中回显服务响应正文。
 
 ### 1.0.0 讨论申请与继续
 
@@ -44,7 +69,7 @@
 
 | 作者决定 | 调用与记录 |
 |---|---|
-| 允许本轮查阅 | `continue_with_tools` 从原上下文生成带工具的请求，保持原问题、历史、引用和作品快照。合并两段请求记录，保留工具调用和最终答复 |
+| 允许本轮查阅 | `continue_with_tools` 从原上下文生成带工具的请求，保持原问题、历史、引用和作品快照。合并两段内部讨论状态，保留工具调用和最终答复 |
 | 仅依据现有资料回答 | `resolve_without_tools(..., cancel=False)` 使用首个响应的有限回答和证据缺口，记录为一次完整讨论 |
 | 取消 | `resolve_without_tools(..., cancel=True)` 结束本轮，保留已发生的用量和本次记录，作品最近一次完整讨论不变 |
 
@@ -61,7 +86,7 @@
 | `search_work` | `query` 为关键词，可选 `stage`、`chapter`、`offset` 和 `limit`。按字面匹配，返回完整段落和行号。同段多次命中合并，分页按去重后的段落计数。正文按自然换行分段，Markdown 按空行、标题和列表项分段 |
 | `read_passage` | `stage`、`first_line`、`last_line`。正文另需 `chapter`。返回原文闭区间片段，扩大行号即可读取上下文 |
 
-工具参数使用 JSON 对象。行号和章号从 1 开始。`prose_style` 仅可作为 `read_material` 的材料标识和讨论来源，不能用作页面、正文生成阶段、搜索或片段读取范围。工具调用由 `assistant.tool_calls` 发起，结果用 `role=tool` 和对应 `tool_call_id` 返回。一次响应最多接受 12 个调用，一轮讨论最多执行 8 轮工具调用。重复调用反馈已查询，整批重复时结束。请求在失败后停止，可由作者修改问题或关闭工具后重发。
+工具参数使用 JSON 对象。行号和章号从 1 开始。`prose_style` 仅可作为 `read_material` 的材料标识和讨论来源，不能用作页面、正文生成阶段、搜索或片段读取范围。Responses 使用 `function_call` 和 `function_call_output`，通过同一 `call_id` 配对。Chat 使用 `assistant.tool_calls` 和 `role=tool`，通过 `tool_call_id` 配对。一次响应最多接受 12 个调用，一轮讨论最多执行 8 轮工具调用。被截断或过滤的工具调用不会执行。重复调用反馈已查询，整批重复时结束。请求在失败后停止，可由作者修改问题或关闭工具后重发。
 
 ## 2. 作品参数
 
@@ -98,7 +123,7 @@
 | `last_request` | 最近一次请求的键。完整讨论使用 `discussion`。还没有记录时为空字符串 |
 | `total_tokens`、`missing_usage` | 作品累计实际 Token 和没有可确认总量的请求次数 |
 
-`RequestRecord` 保存 `messages`、`provider`、`model`、`returned_model`、`usage`、`finish_reason` 和可选 `estimated_total`。每条消息含 `role`、`content`。实际提示词可能包含先前保存的全文，分发样稿前须同时检查正文、讨论与请求记录。密钥与服务地址留在[公共配置](../interfaces.md#3-配置与通知)。
+`RequestRecord` 保存生成所用的消息、服务商、模型、用量和结束原因，用于核对「查看提示词」与统计用量。作品文件仍可能含有生成时的前文和讨论时读到的材料，分发样稿前须检查正文、会话、`requests` 和 `last_discussion`。密钥与服务地址留在[公共配置](../interfaces.md#3-配置与通知)。
 
 历史摘录只改变请求消息。`conversations` 保存完整会话和回填后的回复，`last_discussion.rounds` 保留模型原始回复，包括回填前的占位行。无需新增作品字段。
 

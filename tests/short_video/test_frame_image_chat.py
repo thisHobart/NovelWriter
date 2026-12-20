@@ -245,9 +245,7 @@ def test_chat_reads_inventory_only_on_model_tool_call(
     monkeypatch.setattr(
         api_providers,
         "get_config",
-        lambda _: SimpleNamespace(
-            api_key="test", base_url="https://example.test/v1", model="offline"
-        ),
+        lambda _: api_providers.APIConfig("offline", "https://example.test/v1", "offline", "test", "chat"),
     )
     question = "查看文件库" if model_behavior == "list" else "文件库中有多少张图片"
     chat.input.setPlainText(question)
@@ -578,7 +576,7 @@ def test_chat_sends_right_and_upload_groups_then_reuses_only_the_chosen_group(
     monkeypatch.setattr(api_providers, "AsyncOpenAI", client)
     monkeypatch.setattr(
         api_providers, "get_config",
-        lambda _: SimpleNamespace(api_key="test", base_url="https://example.test/v1", model="offline"),
+        lambda _: api_providers.APIConfig("offline", "https://example.test/v1", "offline", "test", "chat"),
     )
     preview, attached = chat.request_preview()
     assert attached

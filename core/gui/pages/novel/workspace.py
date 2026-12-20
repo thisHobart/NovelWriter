@@ -7,9 +7,8 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TypeVar
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
@@ -59,8 +58,6 @@ from core.gui.task_runner import TaskRunner
 from core.gui.widgets import PageHeader, primary_button, secondary_button
 from core.gui.widgets.status_bar import TaskText
 
-ReplyType = TypeVar("ReplyType")
-
 SUBTITLES = {
     "parameters": "填写创作想法，按需调整默认参数",
     "world": "依据作品参数",
@@ -81,12 +78,18 @@ class _PendingAccess:
 
 
 class NovelWorkspace(QWidget):
+    _lookup_finished = Signal(object, str)
+
     def __init__(self, host: FeatureHost, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.host = host
         self.status = host.status
+        self.status.use_compact_tasks()
         self.runner = TaskRunner()
         self.chat_runner = TaskRunner()
+        self._writing_state = ""
+        self._writing_token: CancelToken | None = None
+        self._chat_token: CancelToken | None = None
         self._pending_access: _PendingAccess | None = None
         self.rail = StepRail()
         self.side_panel = self.rail
@@ -165,9 +168,9 @@ class NovelWorkspace(QWidget):
         self.revision_panel.send_requested.connect(self._discuss)
         self.revision_panel.access_decided.connect(self._decide_access)
         self.revision_panel.preview_requested.connect(self._preview_discussion)
-        self.revision_panel.trace_requested.connect(self._review_discussion)
-        self.status.state_clicked.connect(self._review_discussion)
+        self.runner.progress.connect(self._writing_progress)
         self.chat_runner.progress.connect(self._discussion_progress)
+        self._lookup_finished.connect(self._show_lookup, Qt.QueuedConnection)
         for runner in (self.runner, self.chat_runner):
             runner.task_started.connect(self._sync_controls)
             runner.task_finished.connect(self._sync_controls)
@@ -193,9 +196,8 @@ class NovelWorkspace(QWidget):
                 self._pending_access = None
             self.revision_panel.set_sessions(book.conversations)
             self.revision_panel.allow_tools.setChecked(False)
-            self.revision_panel.set_progress("")
-            self._last_discussion_attempt: discussion.DiscussionResult | None = None
-            self._discussion_controls()
+            self._last_result: tuple[str, str, bool] | None = None
+            self.status.set_summary("")
         finally:
             self._loading = False
         self._navigate("parameters")
@@ -374,13 +376,8 @@ class NovelWorkspace(QWidget):
         affected = self.book.affected_by_edits(self.saved)
         self.saved = deepcopy(self.book)
         self.problem.hide()
-        location = self._location()
-        if affected:
-            location = "可能受影响：" + "、".join(affected) + "（保留原文）  ·  " + location
-        if self.busy:
-            self.status.set_context("作品已保存 · " + location)
-        else:
-            self.status.set_done("作品已保存", location)
+        impact = "可能受影响：" + "、".join(affected) + "（保留原文）" if affected else ""
+        self._system_result("作品已保存", impact)
         self._schedule_capacity()
         return True
 
@@ -416,7 +413,7 @@ class NovelWorkspace(QWidget):
                 index = self.rail.model_combo.findData(dialog.selected_provider())
                 self.rail.model_combo.setCurrentIndex(index)
                 self.host.model_settings_saved()
-                self.status.set_done("模型配置已保存", self._location())
+                self._system_result("模型配置已保存")
         finally:
             dialog.deleteLater()
 
@@ -482,22 +479,26 @@ class NovelWorkspace(QWidget):
         page = self.pages[self.stage]
         if self._has_content():
             return
+        number = self.chapter_page.chapter.value()
+        label = f"第 {number} 章" if self.stage == "chapters" else STAGES[self.stage]
         try:
             messages = self._writing_messages()
         except ValueError as exc:
-            self._error("无法生成", str(exc))
+            self._error(f"{label} · 未发送请求", str(exc))
             return
-        number = self.chapter_page.chapter.value()
         key = target_key(self.stage, number)
-        label = f"第 {number} 章" if self.stage == "chapters" else STAGES[self.stage]
 
         stage = self.stage
 
-        def show_result(text: str) -> None:
+        def show_result(text: str) -> bool:
             if stage == "chapters":
-                page.editor.setPlainText(generated_chapter_text(text))
+                body = generated_chapter_text(text)
+                if not body.strip():
+                    return False
+                page.editor.setPlainText(body)
             else:
                 self._set_material(stage, text)
+            return True
 
         self._request(key, label, messages, show_result)
 
@@ -546,8 +547,7 @@ class NovelWorkspace(QWidget):
         access = self._pending_access
         context = (discussion.context_with_permission(access.context) if access
                    else self._discussion_context(preview=True))
-        pending = self.revision_panel.pending_reply
-        payload = {"messages": [asdict(message) for message in context.messages if message is not pending],
+        payload = {"messages": [asdict(message) for message in context.messages],
                    **api.request_options(access.config.provider if access else self.selected_model())}
         if context.allow_tools:
             payload["tools"] = tool_specs(context.snapshot)
@@ -573,65 +573,29 @@ class NovelWorkspace(QWidget):
         finally:
             dialog.deleteLater()
 
-    def _review_discussion(self) -> None:
-        recent = self.book.last_discussion
-        attempt = self._last_discussion_attempt
-        trace = attempt.trace if attempt else recent
-        if trace is None:
-            old = self.book.requests.get("chat")
-            if old:
-                self._prompt_dialog("讨论 · 请求记录", old.messages, "chat")
-            return
-        detail = f"{api.PROVIDER_LABELS.get(trace.provider, trace.provider)} · {trace.model} · {trace.usage_label()}"
-        text = discussion.trace_text(trace)
-        if attempt and (attempt.error or attempt.notice or attempt.cancelled or not attempt.text):
-            if attempt.access_request:
-                outcome = ("等待作者决定是否允许本轮查阅，尚未提供工具" if self._pending_access
-                           else "作者已允许本轮查阅，正在等待补充答复")
-            elif attempt.cancelled:
-                outcome = "本轮已取消" if trace.access and trace.access.decision == "cancelled" else "已停止等待"
-            else:
-                outcome = attempt.error or attempt.notice or "未取得最终回复"
-            text = outcome + "\n\n" + text
-            if recent:
-                text += "\n\n── 作品最近一次完整讨论 ──\n" + recent.usage_label()
-                text += "\n\n" + discussion.trace_text(recent)
-        self._show_discussion_prompt("讨论 · 请求记录", detail, text)
-
-    def _discussion_controls(self) -> None:
-        self.revision_panel.trace_button.setVisible(bool(
-            self._last_discussion_attempt or self.book.last_discussion or self.book.requests.get("chat")
-        ))
-
     def _discussion_progress(self, text: str, _fraction: float) -> None:
-        if self.chat_runner.busy:
+        if self._chat_token is not None and not self._chat_token.cancelled:
             self.revision_panel.set_progress(text)
+
+    def _show_lookup(self, token: CancelToken, outcome: str) -> None:
+        if token is self._chat_token and not token.cancelled:
+            self.revision_panel.lookup_finished(outcome)
 
     def _discuss(self) -> None:
         if self.chat_runner.busy or self._pending_access is not None:
             return
+        panel = self.revision_panel
         try:
             context = self._discussion_context()
-        except ValueError as exc:
-            self._error("无法发送", str(exc))
+            config = api.get_config(self.selected_model())
+        except (OSError, ValueError) as exc:
+            panel.issue.setText(f"未发送请求 · {exc}")
+            panel.issue.show()
             return
-        config = self._configured_model()
-        if config is None:
-            return
-        panel = self.revision_panel
-        message_index = len(panel.session.messages)
-        pending_turn = DiscussionTurn(message_index, context.snapshot.stage, context.snapshot.chapter,
-                                      context.quote, (), context.quote_source)
-        panel.begin_pending(context.question, pending_turn)
-        panel.set_progress("正在思考中…")
-
-        def accept(result: discussion.DiscussionResult, token: CancelToken) -> tuple[str, str]:
-            if result.access_request and not token.cancelled:
-                self._pending_access = _PendingAccess(config, panel.session, context, pending_turn, result)
-            return self._receive_discussion(result, pending_turn, token)
-
-        self._start_request("chat", "讨论",
-                            lambda token, report: discussion.discuss(config, context, token, report), accept)
+        turn = DiscussionTurn(len(panel.session.messages), context.snapshot.stage, context.snapshot.chapter,
+                              context.quote, (), context.quote_source)
+        panel.begin_pending(turn)
+        self._start_discussion(config, context, turn)
 
     def _decide_access(self, request: object, decision: str) -> None:
         pending = self._pending_access
@@ -644,124 +608,138 @@ class NovelWorkspace(QWidget):
         self._pending_access = None
         if decision == "allowed":
             panel.clear_access()
-            panel.set_progress("正在查证提问时的作品…")
-            self._start_request(
-                "chat", "讨论",
-                lambda token, report: discussion.continue_with_tools(pending.config, pending.first, token, report),
-                lambda result, token: self._receive_discussion(result, pending.turn, token, counted_rounds=1),
-            )
+            panel.set_progress("已允许本轮查阅，正在核对材料…")
+            self._start_discussion(pending.config, pending.context, pending.turn, pending.first)
             return
         result = discussion.resolve_without_tools(pending.first, cancel=decision == "cancelled")
-        title, _ = self._receive_discussion(result, pending.turn, counted_rounds=1)
+        self._receive_discussion(result, pending.turn, counted_rounds=1)
         self._sync_controls()
-        if self.status.selected_task() is None:
-            self.status.set_done(title, self._location())
-        else:
-            self.status.set_context(title + " · " + self._location())
+
+    def _start_discussion(self, config: api.APIConfig, context: DiscussionContext, turn: DiscussionTurn,
+                          first: discussion.DiscussionResult | None = None) -> None:
+        panel = self.revision_panel
+        token = self._chat_token = CancelToken()
+
+        def lookup(outcome: str) -> None:
+            self._lookup_finished.emit(token, outcome)
+
+        def work(report: Callable[[str, float], None]) -> discussion.DiscussionResult:
+            if first is not None:
+                return discussion.continue_with_tools(config, first, token, report, on_lookup=lookup)
+            return discussion.discuss(config, context, token, report, on_lookup=lookup)
+
+        def accept(result: discussion.DiscussionResult) -> None:
+            if token.cancelled and not result.cancelled:
+                result = discussion.DiscussionResult(result.trace, result.sources, cancelled=True)
+            if result.access_request:
+                self._pending_access = _PendingAccess(config, panel.session, context, turn, result)
+            self._receive_discussion(result, turn, counted_rounds=1 if first else 0)
+
+        def interrupted() -> None:
+            prefix = panel.pending_reply.content + "\n\n" if panel.pending_reply else ""
+            if token.cancelled:
+                panel.finish_pending(prefix + "已停止等待，远端可能仍在处理。", status="已停止等待")
+            else:
+                panel.finish_pending(prefix + "请求失败，请检查模型服务后重新发送。", status="请求失败")
+
+        def done() -> None:
+            self._chat_token = None
+            self.status.remove_task("chat", token)
+            self.discussion_meter.set_usage(self.book.total_tokens, self.book.missing_usage)
+            if self._writing_token is None:
+                self._restore_status()
+
+        self.chat_runner.run(work, pass_progress=True, cancel_token=token, on_success=accept,
+                             on_error=lambda _: interrupted(), on_cancelled=interrupted, on_done=done)
+        self.status.start_task("chat", token, lambda: TaskText(
+            "AI 讨论", location=self._location(), stopping=token.cancelled))
 
     def _receive_discussion(self, result: discussion.DiscussionResult, turn: DiscussionTurn,
-                            token: CancelToken | None = None, *, counted_rounds: int = 0) -> tuple[str, str]:
+                            *, counted_rounds: int) -> None:
         panel = self.revision_panel
-        if token and token.cancelled and not result.cancelled:
-            result = discussion.DiscussionResult(result.trace, result.sources, cancelled=True)
-        self._last_discussion_attempt = result
         complete = bool(result.text.strip()) and not result.cancelled and not result.error and not result.notice
         self.book.record_discussion(result.trace, complete=complete, counted_rounds=counted_rounds)
-        self._discussion_controls()
-        panel.set_progress("")
         turn = replace(turn, sources=result.sources)
         if result.access_request:
             panel.offer_access(result.access_request, turn)
-            return "请在讨论区决定是否允许本轮查阅", ""
-        limited = panel.pending_reply if result.trace.access else None
-        prefix = limited.content + "\n\n" if limited else ""
+            return
+        prefix = panel.pending_reply.content + "\n\n" if panel.pending_reply else ""
         if result.cancelled:
             if result.trace.access and result.trace.access.decision == "cancelled":
-                panel.finish_pending("已取消本轮讨论，未查阅其他材料。")
-                return "已取消本轮讨论", ""
-            panel.finish_pending(prefix + "已停止等待，远端可能仍在处理。")
-            return "已停止等待", "远端可能仍在处理，问题和引用已保留"
-        if result.error:
-            panel.finish_pending(prefix + "请求失败：" + result.error)
-            return "请求失败", result.error
-        panel.finish_pending(result.text or prefix + result.notice, turn)
-        if result.notice:
-            return "请检查模型回复", result.notice
-        return "讨论已回复 · 未保存", ""
+                panel.finish_pending("已取消本轮讨论，未查阅其他材料。", status="已取消")
+            else:
+                panel.finish_pending(prefix + "已停止等待，远端可能仍在处理。", status="已停止等待")
+        elif result.error:
+            panel.finish_pending(prefix + "请求失败：" + result.error, status="请求失败")
+        elif result.notice:
+            panel.finish_pending(result.text or prefix + result.notice, turn,
+                                 status=result.notice if result.text else "请检查回复")
+        else:
+            limited = result.trace.access and result.trace.access.decision == "declined"
+            panel.finish_pending(result.text, turn, status="仅依据现有资料回答" if limited else "回复完成")
 
-    def _configured_model(self) -> api.APIConfig | None:
-        try:
-            return api.get_config(self.selected_model())
-        except (OSError, ValueError) as exc:
-            self._error("模型配置不可用", str(exc))
-            return None
+    def _writing_progress(self, text: str, _fraction: float) -> None:
+        if self._writing_token is None or self._writing_token.cancelled:
+            return
+        self._writing_state = text
+        self.status.set_summary(text)
+        if self.status.selected_task() == "writing":
+            self.status.render_task()
 
     def _request(self, key: str, label: str, messages: tuple[Message, ...],
-                 accept: Callable[[str], None]) -> None:
-        config = self._configured_model()
-        if config is None:
+                 accept: Callable[[str], bool]) -> None:
+        try:
+            config = api.get_config(self.selected_model())
+        except (OSError, ValueError) as exc:
+            self._error(f"{label} · 未发送请求", "模型配置不可用 · " + str(exc))
             return
 
-        def use_reply(reply: text_model.Reply, token: CancelToken) -> tuple[str, str]:
-            if token.cancelled:
-                return "已停止等待", "远端可能仍在处理，当前内容未改动"
-            self.book.record(key, reply.request)
-            if reply.text.strip():
-                accept(reply.text)
-            if reply.notice:
-                return "请检查模型回复", reply.notice
-            return f"{label}已生成 · 未保存", ""
-
-        self._start_request("writing", label, lambda token, _: text_model.complete(config, messages, token), use_reply)
-
-    def _start_request(
-        self,
-        channel: str,
-        label: str,
-        work: Callable[[CancelToken, Callable[[str, float], None]], ReplyType],
-        accept: Callable[[ReplyType, CancelToken], tuple[str, str]],
-    ) -> None:
-        token = CancelToken()
+        token = self._writing_token = CancelToken()
         self.problem.hide()
-        chat = channel == "chat"
-        runner = self.chat_runner if chat else self.runner
-        action = "AI 讨论" if chat else f"生成{label}"
+
+        def generate(report: Callable[[str, float], None]) -> text_model.Reply:
+            return text_model.complete(config, messages, token,
+                                       progress=lambda state: report(f"{label} · {state}", -1))
 
         def finish(title: str, reason: str = "") -> None:
-            self.status.remove_task(channel, token)
+            self._writing_token = None
+            self._writing_state = ""
+            self.status.remove_task("writing", token)
             self.discussion_meter.set_usage(self.book.total_tokens, self.book.missing_usage)
             if reason:
                 self.problem.setText(f"{label} · {reason}")
                 self.problem.show()
-            if self.status.selected_task() is not None:
-                self.status.set_context(title + " · " + self._location())
-                return
-            show = self.status.set_error if reason else self.status.set_done
-            show(title, self._location())
+            self._system_result(title, reason, error=bool(reason))
 
         def cancelled() -> None:
-            if chat:
-                self.revision_panel.finish_pending("已停止等待，远端可能仍在处理。")
-                self.revision_panel.set_progress("")
             finish("已停止等待", "远端可能仍在处理，当前内容未改动")
 
         def failed(exc: BaseException) -> None:
-            if chat:
-                self.revision_panel.finish_pending("请求失败：" + (str(exc) or type(exc).__name__))
-                self.revision_panel.set_progress("")
-            finish("请求失败", str(exc) or type(exc).__name__)
+            if token.cancelled:
+                cancelled()
+                return
+            reason = str(exc) if isinstance(exc, ValueError) else "模型请求异常，请检查服务配置"
+            finish(f"{label} · 请求失败", reason)
 
-        task = runner.run(
-            lambda report: work(token, report),
-            pass_progress=True,
-            cancel_token=token,
-            on_success=lambda reply: finish(*accept(reply, token)),
-            on_error=failed,
-            on_cancelled=cancelled,
-        )
-        if task is not None:
-            self.status.start_task(channel, token, lambda: TaskText(
-                action, location=self._location(), stopping=token.cancelled))
+        def use_reply(reply: text_model.Reply) -> None:
+            if token.cancelled:
+                cancelled()
+                return
+            self.book.record(key, reply.request)
+            if not reply.text.strip() or not accept(reply.text):
+                finish(f"{label} · 未返回有效内容", reply.notice or "模型未返回可用正文")
+            elif reply.notice:
+                finish(f"{label} · 内容可能不完整", reply.notice)
+            else:
+                finish(f"{label}已生成 · 未保存")
+
+        self._writing_state = f"{label} · 正在发送请求"
+        self.status.set_summary(self._writing_state)
+        self.status.start_task("writing", token, lambda: TaskText(
+            f"生成{label}", location=self._location(), stopping=token.cancelled, state=self._writing_state))
+        self.status.tasks.setCurrentIndex(self.status.tasks.findData("writing"))
+        self.runner.run(generate, pass_progress=True, cancel_token=token,
+                        on_success=use_reply, on_error=failed, on_cancelled=cancelled)
 
     def _sync_controls(self) -> None:
         for widget in (self.rail.new_button, self.rail.open_button):
@@ -783,16 +761,39 @@ class NovelWorkspace(QWidget):
     def _idle(self) -> None:
         if self.dirty:
             self.status.set_dirty("作品未保存", self._location())
+            last = f"\n上次操作 · {self._last_result[0]}" if self._last_result else ""
+            self.status.set_summary("作品未保存" + last)
         elif self.project and self.project.legacy:
             self.status.set_idle(f"旧作品 · 保存将新建 {FILENAME}  ·  {self._location()}")
+            self.status.set_summary("")
         else:
             self.status.set_idle(self._location())
+            self.status.set_summary(self._last_result[0] if self._last_result else "")
+
+    def _system_result(self, title: str, detail: str = "", *, error: bool = False) -> None:
+        self._last_result = title, detail, error
+        if self._writing_token is None:
+            self.status.set_summary(title + (" · " + detail if detail else ""))
+        self._restore_status()
+
+    def _restore_status(self) -> None:
+        if self._last_result is None:
+            self._idle()
+            return
+        title, detail, error = self._last_result
+        location = (detail + "  ·  " if detail else "") + self._location()
+        if self.status.selected_task() is not None:
+            self.status.set_context(title + " · " + location)
+        elif title == "作品已保存" and self.dirty:
+            self._idle()
+        else:
+            show = self.status.set_error if error else self.status.set_done
+            show(title, location)
 
     def _error(self, title: str, reason: str) -> None:
         self.problem.setText(reason)
         self.problem.show()
-        if not self.busy:
-            self.status.set_error(title, self._location())
+        self._system_result(title, reason, error=True)
 
     # Feature 生命周期
     @property
@@ -815,10 +816,13 @@ class NovelWorkspace(QWidget):
         return self._confirm_leave()
 
     def cancel_selected(self, channel: str | None) -> None:
-        if channel == "chat":
+        if channel == "chat" and self._chat_token is not None:
             self.chat_runner.cancel_current()
-        elif channel == "writing":
+            self.revision_panel.set_progress("正在停止等待…")
+        elif channel == "writing" and self._writing_token is not None:
             self.runner.cancel_current()
+            self._writing_state = "正在停止等待…"
+            self.status.set_summary(self._writing_state)
         self.status.render_task()
 
     def cancel_all(self) -> None:

@@ -176,7 +176,7 @@ def _discussion(data: dict) -> DiscussionTrace:
                 or enabled != (access.decision == "allowed")
                 or enabled != bool(_text(access.system).strip())
                 or enabled != (attempted > 1)):
-            raise ValueError("讨论查阅授权与请求记录不符")
+            raise ValueError("讨论查阅授权与内部状态不符")
     return DiscussionTrace(tuple(_messages(data["messages"])), _text(data["provider"]), _text(data["model"]),
                            tools, options, tuple(rounds), attempted, access)
 
@@ -214,7 +214,7 @@ def _load_book(raw: bytes) -> Novel:
         if recent == "discussion" and data["last_discussion"] is None:
             raise ValueError("缺少最近一次讨论记录")
         if recent not in ("", "discussion") and recent not in data["requests"]:
-            raise ValueError("缺少本次请求记录")
+            raise ValueError("缺少本次讨论状态")
         _number(data["total_tokens"])
         _number(data["missing_usage"])
         return Novel(**data)

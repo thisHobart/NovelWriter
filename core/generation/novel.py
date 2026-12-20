@@ -263,7 +263,7 @@ class Novel:
         elif self.last_request:
             recent = self.requests[self.last_request].usage_label()
         elif self.missing_usage or self.total_tokens:
-            recent = "Token 暂无完整请求记录"
+            recent = "Token 暂无完整用量"
         else:
             return "Token 暂无记录"
         total = f"{self.total_tokens:,}" if self.total_tokens or not self.missing_usage else "—"

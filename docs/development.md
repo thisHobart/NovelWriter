@@ -33,7 +33,9 @@ py -3.11 -m venv venv
 
 第三方 API 也兼容旧 hosted-llm 配置：`HOSTED_LLM_URL=127.0.0.1` 配合 `HOSTED_LLM_PORT=8000`，
 会组成 `http://127.0.0.1:8000/v1`。填写完整 `HOSTED_LLM_BASE_URL` 时优先使用该值，
-地址应止于 API 基础路径，不要包含 `/chat/completions`。
+地址应止于 API 基础路径，省略 `/responses` 和 `/chat/completions`。
+
+文字服务的 `protocol` 可选 `responses` 或 `chat`。旧记录缺少该字段、仅配置环境变量或新增服务时，默认使用 `responses`。[协议适配层](../core/common/api_protocol.py)根据配置选择请求路径，失败时不切换协议。保存配置时，命名服务列表与当前使用的第三方服务副本在同一次写入中更新。
 
 千问的密钥地域必须与地址对应，也可填写百炼控制台提供的业务空间专属地址。
 实际模型名称可在 `.env` 中更换，不必重新打包。

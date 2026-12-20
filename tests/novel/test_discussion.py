@@ -11,7 +11,7 @@ from core.common import api_providers as api
 from core.common.cancellation import CancelToken
 from core.generation import discussion
 from core.generation.discussion_context import DiscussionSnapshot, build_context
-from core.generation.discussion_tools import run_tool
+from core.generation.discussion_tools import run_tool, tool_action, validate_arguments
 from core.generation.novel import (
     Conversation,
     DiscussionSource,
@@ -24,7 +24,7 @@ from core.generation.novel import (
 from core.generation.novel_store import FILENAME, ProjectFile
 from core.generation.writing import chapter_plan
 
-CONFIG = api.APIConfig("hosted-llm", "https://example.invalid/v1", "writer", "private-test-key")
+CONFIG = api.APIConfig("hosted-llm", "https://example.invalid/v1", "writer", "private-test-key", "chat")
 
 
 @pytest.fixture
@@ -251,6 +251,47 @@ def _server(monkeypatch, replies):
     return requests
 
 
+@pytest.mark.parametrize("name,args,action", [
+    ("get_work_overview", {}, "查看作品目录"),
+    ("read_material", {"stage": "world"}, "查阅世界设定"),
+    ("read_material", {"stage": "prose_style"}, "查阅正文文笔风格"),
+    ("read_material", {"stage": "characters"}, "查阅人物设计"),
+    ("read_chapter", {"chapter": 3}, "查阅第 3 章正文"),
+    ("read_chapter_plan", {"chapter": 5}, "查看第 5 章规划"),
+    ("search_work", {"query": "私密搜索词"}, "搜索作品内容"),
+    ("search_work", {"query": "私密搜索词", "stage": "structure"}, "搜索故事结构"),
+    ("search_work", {"query": "私密搜索词", "chapter": 4}, "搜索第 4 章正文"),
+    ("read_passage", {"stage": "scenes", "first_line": 8, "last_line": 8}, "读取场景规划第 8 行"),
+    ("read_passage", {"stage": "chapters", "chapter": 11, "first_line": 5, "last_line": 9},
+     "读取第 11 章正文第 5–9 行"),
+])
+def test_lookup_progress_names_only_the_action_and_scope(name, args, action):
+    validate_arguments(name, args)
+    assert tool_action(name, args) == action
+
+
+def test_lookup_progress_distinguishes_empty_results_and_skipped_calls(books, monkeypatch):
+    saved, edit = books
+    requests = _server(monkeypatch, [
+        _answer(calls=(("a", "search_work", '{"query":"私密搜索词"}'),
+                       ("b", "read_chapter", '{"chapter":99}'),
+                       ("c", "read_chapter", '{"chapter":99}'),
+                       ("d", "unknown_tool", '{"query":"私密搜索词"}'))),
+        _answer("没有找到依据。"),
+    ])
+    context = build_context(DiscussionSnapshot.copy(edit, saved, "parameters", None),
+                            Conversation(draft="找到线索了吗？"), allow_tools=True)
+    events, results = [], []
+    result = discussion.discuss(CONFIG, context, CancelToken(), lambda text, _: events.append(text),
+                                on_lookup=results.append)
+    assert len(requests) == 2 and not result.error
+    assert results == ["已搜索作品内容 · 未找到匹配内容", "查阅第 99 章正文未成功",
+                       "查阅第 99 章正文 · 已跳过重复查阅", "查阅请求无效，未执行"]
+    assert events.count("正在查阅第 99 章正文…") == 1
+    assert all(s not in str(events + results) for s in
+               ("私密搜索词", "unknown_tool", "read_chapter", "search_work", "query", CONFIG.api_key))
+
+
 def test_multi_call_and_round_http_protocol_no_tool_replay_in_new_turn(books, monkeypatch, tmp_path):
     saved, edit = books
     requests = _server(monkeypatch, [
@@ -265,9 +306,15 @@ def test_multi_call_and_round_http_protocol_no_tool_replay_in_new_turn(books, mo
     session.draft, session.quote = "核对渡口及灯光", "正文创作\n灯亮了。"
     context = build_context(DiscussionSnapshot.copy(edit, saved, "parameters", None), session, allow_tools=True)
     events = []
-    result = discussion.discuss(CONFIG, context, CancelToken(), lambda text, _: events.append(text))
+    result = discussion.discuss(CONFIG, context, CancelToken(), lambda text, _: events.append(text),
+                                on_lookup=events.append)
     assert not result.error and "灯亮了" in result.text and len(requests) == 3
-    assert "正在搜索相关内容…" in events and "正在思考中…" in events
+    assert events == [
+        "正在思考，判断是否需要查阅…", "正在查阅世界设定…", "已查阅世界设定",
+        "正在搜索作品内容…", "已搜索作品内容 · 找到 3 处",
+        "正在结合查阅结果继续思考…", "正在读取第 1 章正文第 2–3 行…",
+        "已读取第 1 章正文第 2–3 行", "正在结合查阅结果继续思考…", "正在整理最终回答…",
+    ]
     assert all(len(r["tools"]) == 6 and "max_tokens" not in r for r in requests)
     assert requests[0]["messages"] == [asdict(m) for m in context.messages]
     assert "只有渡口能退票。" not in str(requests[0]["messages"])
@@ -292,14 +339,73 @@ def test_multi_call_and_round_http_protocol_no_tool_replay_in_new_turn(books, mo
     assert all(secret not in stored for secret in (CONFIG.api_key, CONFIG.base_url, "internal secret chain"))
     reopened = ProjectFile.open(tmp_path)[1]
     assert reopened == edit
-    rendered = discussion.trace_text(reopened.last_discussion)
-    assert "tool_call_id=a" in rendered and "灯亮了" in rendered and "内部推理" not in rendered
     followup = build_context(DiscussionSnapshot.copy(edit, edit, "world", None),
                              reopened.conversations[0], allow_tools=False)
     assert not followup.allow_tools and len(followup.messages) == 4
     assert "核对渡口及灯光" in followup.messages[1].content
     assert "灯亮了" in followup.messages[1].content and "read_passage" not in str(followup.messages)
     assert reopened.conversations[0].turns[0].quote == context.quote
+
+
+def test_responses_discussion_sends_multiple_results_by_call_id_and_reports_chinese_actions(books, monkeypatch):
+    saved, edit = books
+    config = api.APIConfig(CONFIG.provider, CONFIG.base_url, CONFIG.model, CONFIG.api_key)
+    context = build_context(DiscussionSnapshot.copy(edit, saved, "parameters", None),
+                            Conversation(draft="核对第一章和世界规则"), allow_tools=True)
+    calls = [
+        {"type": "function_call", "call_id": "call-a", "name": "read_material",
+         "arguments": '{"stage":"world"}'},
+        {"type": "function_call", "call_id": "call-b", "name": "read_chapter",
+         "arguments": '{"chapter":1}'},
+    ]
+    requests = _server(monkeypatch, [
+        httpx.Response(200, json={
+            "id": "r1", "object": "response", "status": "completed", "model": "writer",
+            "output": [{"type": "reasoning", "summary": []},
+                       *[dict(call, id=f"fc-{i}") for i, call in enumerate(calls)]],
+            "usage": {"total_tokens": 11},
+        }),
+        httpx.Response(200, json={
+            "id": "r2", "object": "response", "status": "completed", "model": "writer",
+            "output": [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": "渡口可以退票。"},
+                {"type": "output_text", "text": "第一章灯亮了。"},
+            ]}],
+            "usage": {"input_tokens": 20, "output_tokens": 10},
+        }),
+    ])
+    actions = []
+    result = discussion.discuss(config, context, CancelToken(), on_lookup=actions.append)
+    assert not result.error and result.text == "渡口可以退票。第一章灯亮了。"
+    assert actions == ["已查阅世界设定", "已查阅第 1 章正文"]
+    assert [reply.usage.actual for reply in result.trace.rounds] == [11, 30]
+    assert len(requests) == 2
+    assert all(r["store"] is False and "messages" not in r and "stream" not in r for r in requests)
+    search = next(t for t in requests[0]["tools"] if t["name"] == "search_work")
+    assert search["strict"] is False and search["parameters"]["required"] == ["query"]
+    sent = requests[1]["input"]
+    assert sent[:-4] == requests[0]["input"] and sent[-4:-2] == calls
+    assert [(m["type"], m["call_id"]) for m in sent[-2:]] == [
+        ("function_call_output", "call-a"), ("function_call_output", "call-b"),
+    ]
+    assert "只有渡口能退票。" in sent[-2]["output"] and "灯亮了" in sent[-1]["output"]
+
+
+def test_incomplete_responses_tool_call_never_reads_the_work(books, monkeypatch):
+    saved, edit = books
+    config = api.APIConfig(CONFIG.provider, CONFIG.base_url, CONFIG.model, CONFIG.api_key)
+    context = build_context(DiscussionSnapshot.copy(edit, saved, "parameters", None),
+                            Conversation(draft="查看第一章"), allow_tools=True)
+    requests = _server(monkeypatch, [httpx.Response(200, json={
+        "id": "r1", "object": "response", "model": "writer", "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [{"type": "function_call", "name": "read_chapter", "call_id": "a",
+                    "arguments": '{"chapter":1}'}],
+    })])
+    actions = []
+    result = discussion.discuss(config, context, CancelToken(), on_lookup=actions.append)
+    assert "截断" in result.error and not actions and len(requests) == 1
+    assert not result.trace.rounds[0].calls[0].executed
 
 
 def test_strict_arguments_then_repeated_calls_stop_without_another_request(monkeypatch):
@@ -345,11 +451,15 @@ def test_loop_limit_and_cancel_before_followup(monkeypatch):
     requests.clear()
     token = CancelToken()
 
-    def cancel_after_read(text, _):
-        if text.startswith(("正在查阅", "正在查看", "正在阅读", "正在搜索", "正在读取")):
+    def cancel_before_read(text, _):
+        if text == "正在查看作品目录…":
             token.cancel()
 
-    result = discussion.discuss(CONFIG, context, token, cancel_after_read)
+    result = discussion.discuss(CONFIG, context, token, cancel_before_read)
+    assert result.cancelled and len(requests) == 1 and not result.trace.rounds[0].calls[0].executed
+    requests.clear()
+    token.reset()
+    result = discussion.discuss(CONFIG, context, token, on_lookup=lambda _: token.cancel())
     assert result.cancelled and len(requests) == 1 and result.trace.rounds[0].calls[0].executed
 
 
@@ -401,9 +511,6 @@ def test_authorized_lookup_uses_original_context_and_trace(books, monkeypatch, t
     project.save(book)
     _, reopened = ProjectFile.open(tmp_path)
     assert reopened == book
-    text = discussion.trace_text(reopened.last_discussion)
-    assert text.index("首次请求未提供") < text.index("作者允许本轮查阅") < text.index("tool_call_id=lookup")
-    assert CONFIG.api_key not in text and CONFIG.base_url not in text
 
 
 @pytest.mark.parametrize("cancel", [True, False])
@@ -582,7 +689,11 @@ def test_disabled_style_is_not_offered_or_read_even_with_tools(books, monkeypatc
                        ("ok", "read_material", '{"stage":"world"}'))),
         _answer("按原文调整。"),
     ])
-    result = discussion.discuss(CONFIG, context, CancelToken())
+    events, results = [], []
+    result = discussion.discuss(CONFIG, context, CancelToken(), lambda text, _: events.append(text),
+                                on_lookup=results.append)
+    assert not any("正文文笔风格" in text for text in events)
+    assert results == ["正文文笔风格已关闭，未查阅", "已查阅世界设定"]
     assert len(requests[0]["tools"]) == 6 and "prose_style" not in str(requests[0])
     assert "禁读的私人文风" not in str(requests)
     bad, ok = result.trace.rounds[0].calls
@@ -642,4 +753,3 @@ def test_prose_style_lookup_in_discussion(books, monkeypatch, tmp_path, mode):
     ProjectFile.new(tmp_path).save(book)
     reopened = ProjectFile.open(tmp_path)[1]
     assert reopened == book
-    assert "正文文笔风格 · 第 1–2 行（未保存）" in discussion.trace_text(reopened.last_discussion)

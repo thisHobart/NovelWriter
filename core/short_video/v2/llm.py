@@ -13,7 +13,7 @@ from uuid import uuid4
 import httpx
 from openai import APIConnectionError, APIStatusError
 
-from core.common import api_providers
+from core.common import api_protocol, api_providers
 from core.common.cancellation import CancelToken
 
 from .contracts import JsonObject, ModelRequest, RequestRecorder, TextTransport
@@ -274,16 +274,16 @@ class ScriptLLM:
         else:
             config = api_providers.get_config(self.model)
         self.trace_secrets = (config.api_key,)
-        options = api_providers.request_options(self.model)
         self.trace(
             "REQUEST",
             recorded_prompt(messages if trace_prompt is None else trace_prompt),
             endpoint=endpoint_label(config.base_url),
             model=config.model,
+            protocol=config.protocol,
             message_roles=[message["role"] for message in messages],
             max_tokens=8192,
             temperature=0.7,
-            extra_body=options,
+            extra_body=api_providers.request_options(config.provider),
             **({"tools": tools} if tools else {}),
         )
 
@@ -294,17 +294,14 @@ class ScriptLLM:
                 max_retries=0,
                 **({"timeout": self.request_timeout} if self.request_timeout is not None else {}),
             ) as client:
-                result = await client.chat.completions.create(
-                    model=config.model,
-                    messages=messages,
-                    max_tokens=8192,
-                    temperature=0.7,
-                    extra_body=options,
-                    **({"tools": tools} if tools else {}),
+                result = await api_protocol.create_completion(
+                    client, config, messages, max_tokens=8192, temperature=0.7, tools=tools,
                 )
             choice = result.choices[0]
             message = {"role": "assistant", "content": choice.message.content}
             if tools is not None and getattr(choice.message, "tool_calls", None):
+                if choice.finish_reason in ("length", "content_filter"):
+                    raise WorkspaceError("INVALID_OUTPUT", "模型的工具调用被截断或过滤，未执行")
                 message["tool_calls"] = [
                     call.model_dump(include={"id", "type", "function"})
                     for call in choice.message.tool_calls

@@ -9,7 +9,8 @@ from hashlib import sha256
 import httpx
 from openai import APIError, OpenAI
 
-from core.common.api_providers import get_config, request_options
+from core.common.api_protocol import create_completion_sync
+from core.common.api_providers import get_config
 from core.short_video.v2.service_settings import get_review_config
 
 from .checks import (
@@ -95,7 +96,7 @@ class Judge:
     def __init__(self, provider: str, timeout: float) -> None:
         self.config = get_review_config() if provider == "review" else get_config(provider)
         self.identity = {
-            "provider": self.config.provider, "model": self.config.model,
+            "provider": self.config.provider, "model": self.config.model, "protocol": self.config.protocol,
             "endpoint_hash": sha256(self.config.base_url.encode()).hexdigest(),
             "judge_prompt_hash": sha256(SYSTEM.encode()).hexdigest(), "temperature": 0,
         }
@@ -110,11 +111,10 @@ class Judge:
     def evaluate(self, evidence: Evidence, checks: list[dict]) -> tuple[dict[str, Verdict], dict]:
         case_input = json.dumps(details(evidence, checks), ensure_ascii=False, separators=(",", ":"))
         try:
-            answer = self.client.chat.completions.create(
-                model=self.config.model,
+            answer = create_completion_sync(
+                self.client, self.config,
                 messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": case_input}],
-                temperature=0, max_tokens=4600, response_format={"type": "json_object"},
-                extra_body=request_options(self.config.provider),
+                temperature=0, max_tokens=4600, json_object=True,
             )
         except (APIError, ValueError) as exc:
             return {}, {**self.identity, "error": type(exc).__name__,

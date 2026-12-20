@@ -1,7 +1,7 @@
-"""Four-field model-service settings in the desktop application's visual style.
+"""Model-service settings in the desktop application's visual style.
 
 The generation dialog also keeps third-party services the person names: each keeps its own
-address, key and model, so switching back to one needs no typing again."""
+address, protocol, key and model, so switching back to one needs no typing again."""
 from __future__ import annotations
 
 import logging
@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QCloseEvent, QGuiApplication
+from PySide6.QtGui import QCloseEvent, QGuiApplication, QPainter, QPaintEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -20,23 +20,26 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QStyle,
     QVBoxLayout,
     QWidget,
 )
 
 from core.common.api_models import fetch_models
 from core.common.api_probe import ProbeResult, probe_connection
-from core.common.api_providers import DEFAULT_API_MODEL, PROVIDER_LABELS
+from core.common.api_providers import (
+    DEFAULT_API_MODEL,
+    DEFAULT_PROTOCOL,
+    PROTOCOL_LABELS,
+    PROVIDER_LABELS,
+)
 from core.common.api_settings import (
     check_service_name,
-    checked_named_services,
     form_values,
     named_services,
-    save_named_services,
     save_provider,
     validate_provider,
 )
+from core.gui import icons, theme
 from core.gui.task_runner import TaskRunner
 from core.gui.widgets.card import Card
 from core.gui.widgets.controls import LabeledRow, hint_label, primary_button, secondary_button
@@ -47,11 +50,11 @@ from core.gui.widgets.page_header import PageHeader
 class ServiceProfile:
     """What one model-service dialog edits: its title, where the values live, how to check them.
 
-    ``load(provider)`` returns the three fields; ``save(provider, base_url, api_key, model)``
-    stores them. ``only_provider`` is ``(key, label)`` when a single kind of service fits;
+    ``load(provider)`` returns the fields for ``save(provider, **values)``. Only text services
+    select a protocol. ``only_provider`` is ``(key, label)`` when a single kind of service fits;
     ``list_models_to_check`` makes the check button only list models, never send a request.
-    ``load_named()`` / ``save_named(items, active)``, when given, put the person's own named
-    third-party services in the 服务商 list in place of the single 第三方 API.
+    Profiles with ``load_named()`` also pass their named services to ``save`` as a single
+    ``named=(items, active)`` snapshot.
     """
 
     title: str
@@ -61,7 +64,7 @@ class ServiceProfile:
     only_provider: tuple[str, str] | None = None
     list_models_to_check: bool = False
     load_named: Callable[[], dict | None] | None = None
-    save_named: Callable[..., None] | None = None
+    text_protocol: bool = True
 
 
 # Looked up when called, so the shared settings functions can be swapped in tests.
@@ -70,12 +73,21 @@ GENERATION = ServiceProfile(
     load=lambda provider: form_values(provider),
     save=lambda provider, **values: save_provider(provider, **values),
     load_named=lambda: named_services(),
-    save_named=lambda items, active: save_named_services(items, active),
 )
 ADD_SERVICE = "add"
 NAMED_KEY = "service:"
-NAMED_HINT = ("服务商下拉框最后一项可添加 OpenAI 兼容的第三方服务并自己命名；每个服务的地址、密钥和模型"
-              "保存后都会留着，之后直接切换。无需鉴权时密钥可留空；获取后可选择模型，也可手动输入。")
+NAMED_HINT = ("可在服务商列表末尾添加第三方服务。每个服务单独保存地址、协议、密钥和模型。\n"
+              "无需鉴权时密钥可留空。仅支持 /chat/completions 的服务请选择 Chat Completions。")
+
+
+class _ServiceChoice(QComboBox):
+    """Keep the dropdown indicator visible across Qt platform styles."""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        arrow = icons.pixmap("chevron", theme.INK_600 if self.isEnabled() else theme.INK_400)
+        with QPainter(self) as painter:
+            painter.drawPixmap(self.width() - 22, (self.height() - 16) // 2, arrow)
 
 
 class ModelConfigDialog(QDialog):
@@ -107,7 +119,8 @@ class ModelConfigDialog(QDialog):
         card = Card("连接设置")
         grid = QGridLayout()
         rows = LabeledRow(grid)
-        self.provider_combo = QComboBox()
+        self.provider_combo = _ServiceChoice()
+        self.provider_combo.setAccessibleName("服务商")
         self.rename_button = secondary_button("重命名")
         self.delete_button = secondary_button("删除")
         if profile.only_provider:
@@ -134,6 +147,11 @@ class ModelConfigDialog(QDialog):
             button.setHidden(not self._named_mode())
         self.url_edit = QLineEdit()
         self.url_edit.setClearButtonEnabled(True)
+        self.protocol_combo = _ServiceChoice(self)
+        self.protocol_combo.setAccessibleName("接口协议")
+        for protocol, label in PROTOCOL_LABELS.items():
+            self.protocol_combo.addItem(label, protocol)
+        self.protocol_combo.setToolTip("默认使用 Responses API。测试连接和生成都使用所选协议。")
         self.key_edit = QLineEdit()
         self.key_edit.setClearButtonEnabled(True)
         self.key_edit.setEchoMode(QLineEdit.Password)
@@ -158,7 +176,7 @@ class ModelConfigDialog(QDialog):
         self.model_edit = self.model_combo.lineEdit()
         self.model_edit.setClearButtonEnabled(True)
         self.model_dropdown_action = self.model_edit.addAction(
-            self.style().standardIcon(QStyle.SP_ArrowDown), QLineEdit.TrailingPosition,
+            icons.icon("chevron"), QLineEdit.TrailingPosition,
         )
         self.model_dropdown_action.setToolTip("展开模型列表")
         self.model_dropdown_action.setEnabled(False)
@@ -175,6 +193,10 @@ class ModelConfigDialog(QDialog):
         model_layout.addWidget(self.fetch_models_button)
         rows.add("服务商", provider_row)
         rows.add("接口地址", self.url_edit)
+        if profile.text_protocol:
+            rows.add("接口协议", self.protocol_combo)
+        else:
+            self.protocol_combo.hide()
         rows.add("API 密钥", key_row)
         rows.add("模型", model_row)
         card.body.addLayout(grid)
@@ -200,7 +222,7 @@ class ModelConfigDialog(QDialog):
         actions.setSpacing(8)
         self.test_button = secondary_button("测试连接")
         self.test_button.setAutoDefault(False)
-        self.test_button.setToolTip("测试当前填写的配置，无需先保存；仅发送一次极短请求，输出上限 2 tokens")
+        self.test_button.setToolTip("按当前填写的配置和协议发送一次极短请求，无需先保存")
         self.test_button.clicked.connect(self._test_connection)
         if profile.list_models_to_check:
             self.test_button.setText("检查连接")
@@ -222,6 +244,7 @@ class ModelConfigDialog(QDialog):
             start = self._key_of(self._active_name) or next(iter(self._named_keys()), "deepseek")
         self.provider_combo.setCurrentIndex(max(0, self.provider_combo.findData(start)))
         self.provider_combo.currentIndexChanged.connect(self._switch_provider)
+        self.protocol_combo.currentIndexChanged.connect(self.test_status.hide)
         for edit in (self.url_edit, self.key_edit, self.model_edit):
             edit.textChanged.connect(self.test_status.hide)
         for edit in (self.url_edit, self.key_edit):
@@ -284,7 +307,7 @@ class ModelConfigDialog(QDialog):
             self._active_name = stored["active"]
             for item in stored["items"]:
                 key = self._new_key(item["name"])
-                self._drafts[key] = {name: item[name] for name in ("base_url", "api_key", "model")}
+                self._drafts[key] = {field: item[field] for field in ("base_url", "api_key", "model", "protocol")}
                 self.provider_combo.addItem(item["name"], key)
         for key, label in PROVIDER_LABELS.items():
             if key != "hosted-llm":
@@ -318,7 +341,8 @@ class ModelConfigDialog(QDialog):
             self._show_error(str(exc))
             return
         key = self._new_key(name)
-        self._drafts[key] = {"base_url": "", "api_key": "", "model": ""}
+        self._drafts[key] = {"base_url": "", "api_key": "", "model": "",
+                             "protocol": DEFAULT_PROTOCOL}
         self.provider_combo.insertItem(len(self._named_keys()), name, key)
         self.provider_combo.setCurrentIndex(self.provider_combo.findData(key))
         self.url_edit.setFocus()
@@ -365,8 +389,11 @@ class ModelConfigDialog(QDialog):
         return items
 
     def _values(self) -> dict:
-        return {"base_url": self.url_edit.text(), "api_key": self.key_edit.text(),
-                "model": self.model_edit.text()}
+        values = {"base_url": self.url_edit.text(), "api_key": self.key_edit.text(),
+                  "model": self.model_edit.text()}
+        if self.profile.text_protocol:
+            values["protocol"] = self.protocol_combo.currentData()
+        return values
 
     def _switch_provider(self, *_: object) -> None:
         if self.provider_combo.currentData() == ADD_SERVICE:
@@ -400,11 +427,15 @@ class ModelConfigDialog(QDialog):
         self.delete_button.setEnabled(named and not self._load_error)
         self.url_edit.setText(values["base_url"])
         self.url_edit.setReadOnly(provider == "deepseek")
-        self.url_edit.setToolTip("DeepSeek 官方使用固定接口地址" if provider == "deepseek" else "填写 API 基础地址，不包含 /chat/completions")
+        suffix = "/responses 或 /chat/completions" if self.profile.text_protocol else "/images/generations"
+        self.url_edit.setToolTip("DeepSeek 官方使用固定接口地址" if provider == "deepseek" else
+                                 f"填写 API 基础地址，无需添加 {suffix}")
         self.url_edit.setPlaceholderText("例如 https://api.example.com/v1" if provider == "hosted-llm" else "")
         self.key_edit.setText(values["api_key"])
         self.key_edit.setPlaceholderText("无需鉴权时可留空" if provider == "hosted-llm" else "填写该服务的 API 密钥")
         self.model_edit.setText(values["model"])
+        protocol = values.get("protocol", DEFAULT_PROTOCOL)
+        self.protocol_combo.setCurrentIndex(self.protocol_combo.findData(protocol))
         self.model_edit.setPlaceholderText("获取后点击箭头选择，或手动输入模型名称")
 
     def _clear_models(self) -> None:
@@ -419,7 +450,7 @@ class ModelConfigDialog(QDialog):
 
     def _request_controls(self) -> list[QWidget]:
         return [self.provider_combo, self.rename_button, self.delete_button, self.url_edit,
-                self.key_edit, self.model_combo, self.fetch_models_button, self.test_button,
+                self.protocol_combo, self.key_edit, self.model_combo, self.fetch_models_button, self.test_button,
                 self.save_button, self.cancel_button]
 
     def _fetch_models(self) -> None:
@@ -469,13 +500,10 @@ class ModelConfigDialog(QDialog):
         if self._test_runner.current is not None:
             return
         try:
-            named = None
+            values = self._values()
             if self._named_mode():
-                named = (self._named_items(), self._names.get(self._current, self._active_name))
-                checked_named_services(*named)  # Nothing is written while any service is wrong.
-            self.profile.save(self.selected_provider(), **self._values())
-            if named is not None:
-                self.profile.save_named(*named)
+                values["named"] = (self._named_items(), self._names.get(self._current, self._active_name))
+            self.profile.save(self.selected_provider(), **values)
         except (OSError, ValueError) as exc:
             logging.getLogger(__name__).error("保存模型配置失败", exc_info=True)
             self._show_error(f"{type(exc).__name__}: {exc}")

@@ -27,10 +27,11 @@ def test_review_model_dialog_saves_independently_with_shared_controls(app, monke
     from core.short_video.v2 import service_settings
 
     monkeypatch.setattr(api_settings, "settings_file", lambda: tmp_path / "llm_settings.json")
-    api_settings.save_provider("hosted-llm", "https://generate.test/v1", "generation-key", "generator")
+    api_settings.save_provider("hosted-llm", "https://generate.test/v1", "generation-key", "generator", protocol="chat")
     original = api_providers.get_config("hosted-llm")
     dialog = ModelConfigDialog("hosted-llm", profile=REVIEW_SERVICE)
     assert dialog.windowTitle() == "校验模型配置"
+    assert dialog.protocol_combo.currentData() == "responses"
     assert dialog.key_edit.text() == "" and dialog.model_edit.text() == ""
     assert dialog.test_button.isEnabled() and dialog.fetch_models_button.isEnabled()
     dialog.url_edit.setText("https://review.test/v1")
@@ -39,8 +40,31 @@ def test_review_model_dialog_saves_independently_with_shared_controls(app, monke
     dialog._save()
     assert dialog.result() == dialog.DialogCode.Accepted.value
     assert service_settings.get_review_config().model == "reviewer"
+    assert service_settings.get_review_config().protocol == "responses"
     assert api_providers.get_config("hosted-llm") == original
     dialog.close()
+    reopened = ModelConfigDialog("hosted-llm", profile=REVIEW_SERVICE)
+    reopened.protocol_combo.setCurrentText("Chat Completions")
+    reopened.save_button.click()
+    assert service_settings.get_review_config().protocol == "chat"
+    assert service_settings.review_form_values("hosted-llm")["protocol"] == "chat"
+
+
+def test_review_without_protocol_uses_responses_even_when_generation_uses_chat(app, monkeypatch, tmp_path):
+    from core.common import api_settings
+    from core.gui.model_config_dialog import ModelConfigDialog
+    from core.gui.pages.short_video.workbench import REVIEW_SERVICE
+    from core.short_video.v2 import service_settings
+
+    monkeypatch.setattr(api_settings, "settings_file", lambda: tmp_path / "llm_settings.json")
+    api_settings.save_provider("hosted-llm", "https://generate.test/v1", "", "writer", protocol="chat")
+    legacy = {"base_url": "https://review.test/v1", "api_key": "", "model": "reviewer"}
+    api_settings.write_section("review", {"provider": "hosted-llm", "providers": {"hosted-llm": legacy}})
+    dialog = ModelConfigDialog("hosted-llm", profile=REVIEW_SERVICE)
+    assert dialog.protocol_combo.currentData() == "responses"
+    assert service_settings.get_review_config().protocol == "responses"
+    dialog.close()
+    assert api_settings.read_section("review")["providers"]["hosted-llm"] == legacy
 
 
 def test_image_configuration_is_independent_and_connection_check_never_generates(app, monkeypatch, tmp_path):
@@ -57,6 +81,7 @@ def test_image_configuration_is_independent_and_connection_check_never_generates
     review = service_settings.get_review_config()
     dialog = model_config_dialog.ModelConfigDialog("hosted-llm", profile=IMAGE_SERVICE)
     assert dialog.provider_combo.count() == 1
+    assert dialog.protocol_combo.isHidden()
     assert dialog.key_edit.text() == "" and dialog.model_edit.text() == "" and dialog.url_edit.text() == ""
     dialog.url_edit.setText("https://images.test/v1")
     dialog.key_edit.setText("image-key")
@@ -76,6 +101,7 @@ def test_image_configuration_is_independent_and_connection_check_never_generates
     dialog._save()
     assert dialog.result() == dialog.DialogCode.Accepted.value
     assert service_settings.get_image_config().model == "image-model"
+    assert "protocol" not in api_settings.read_section("image")
     assert api_providers.get_config("hosted-llm") == generation
     assert service_settings.get_review_config() == review
     assert fetch.call_args.args[0].api_key == "image-key"

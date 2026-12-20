@@ -81,7 +81,7 @@ REVIEW_SERVICE = ServiceProfile(
 )
 IMAGE_SERVICE = ServiceProfile(
     "生图 API 配置", "填写当前服务的连接信息，保存后立即生效", image_form_values, save_image,
-    only_provider=("hosted-llm", "OpenAI 兼容生图接口"), list_models_to_check=True,
+    only_provider=("hosted-llm", "OpenAI 兼容生图接口"), list_models_to_check=True, text_protocol=False,
 )
 
 

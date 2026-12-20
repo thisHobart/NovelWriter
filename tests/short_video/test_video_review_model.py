@@ -19,8 +19,8 @@ from test_video_v2_repository import ARTICLE, novel
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
     monkeypatch.setattr(api_settings, "settings_file", lambda: tmp_path / "llm_settings.json")
-    api_settings.save_provider("hosted-llm", "https://generate.test/v1", "generation-key", "generator")
-    service_settings.save_review("hosted-llm", "https://review.test/v1", "review-key", "reviewer")
+    api_settings.save_provider("hosted-llm", "https://generate.test/v1", "generation-key", "generator", protocol="chat")
+    service_settings.save_review("hosted-llm", "https://review.test/v1", "review-key", "reviewer", protocol="chat")
     repository = ProjectRepository(tmp_path / "project")
     ProjectService(repository).import_text(ARTICLE, expected_revision=0)
     novel(repository)
@@ -198,7 +198,7 @@ def test_review_configuration_change_blocks_recovery_until_restored(configured, 
         runtime.ResumeWork(configured, command["request_id"], transport=lambda p: calls.append(p))(lambda *_: None)
     assert caught.value.code == "REVIEW_CONFIGURATION_CHANGED"
     assert calls == []
-    service_settings.save_review("hosted-llm", "https://review.test/v1", "new-review-key", "reviewer")
+    service_settings.save_review("hosted-llm", "https://review.test/v1", "new-review-key", "reviewer", protocol="chat")
     result = runtime.ResumeWork(configured, command["request_id"], transport=lambda p: calls.append(p) or '{"issues":[]}')(lambda *_: None)
     assert result["review_status"] == "passed"
     assert len(calls) == 1 and calls[0].startswith("自动审阅")

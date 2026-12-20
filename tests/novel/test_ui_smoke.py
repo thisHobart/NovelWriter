@@ -1,6 +1,7 @@
 """通过真实 Qt 控件、任务通道和 OpenAI SDK 验收单阶段工作区，网络使用内存服务。"""
 import json
 import os
+import threading
 from dataclasses import asdict
 from types import SimpleNamespace
 
@@ -11,13 +12,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from openai import AsyncOpenAI
-from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, QEventLoop, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox, QPushButton, QToolTip
 
 from core.common import api_providers as api
-from core.generation import novel_store, text_model
+from core.generation import discussion, novel_store, text_model
 from core.generation.discussion_tools import tool_specs
 from core.generation.novel import MATERIALS, STAGES, DiscussionSource, DiscussionTurn, Message
 from core.generation.novel_store import FILENAME, ProjectFile
@@ -39,6 +40,14 @@ def wait(workspace):
     assert not workspace.busy
 
 
+def wait_until(predicate):
+    timer = QElapsedTimer()
+    timer.start()
+    while not predicate() and timer.elapsed() < 4000:
+        QTest.qWait(5)
+    assert predicate()
+
+
 @pytest.fixture
 def server(monkeypatch):
     calls = []
@@ -57,7 +66,7 @@ def server(monkeypatch):
         return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)))
 
     monkeypatch.setattr(api, "get_config", lambda provider: api.APIConfig(
-        provider, "https://example.invalid/v1", "writer", "test-only-key"))
+        provider, "https://example.invalid/v1", "writer", "test-only-key", "chat"))
     monkeypatch.setattr(api, "AsyncOpenAI", factory)
     return calls
 
@@ -297,6 +306,8 @@ def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, mon
     w.save_button.click()
     assert not server and not w.dirty
     previous = []
+    progress = []
+    w.runner.progress.connect(lambda *_: progress.append(w.status._state._text.text()))
     chapters = w.chapter_page.chapter
     for number, key in enumerate([*MATERIALS, "chapters", "chapters"], start=1):
         w.rail.rows[key].click()
@@ -309,9 +320,13 @@ def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, mon
         assert len(server) == number - 1
         assert "末班渡船\n女儿找父亲退票。" in before
         assert all(entry in before for entry in previous)
+        label = STAGES[key] if key in MATERIALS else f"第 {chapters.value()} 章"
         w.generate_button.click()
+        assert w.status._state._text.text() == label + " · 正在发送请求"
         w.generate_button.click()
         wait(w)
+        assert progress[-1] == label + " · 正在请求模型"
+        assert w.status._state._text.text() == label + "已生成 · 未保存"
         assert w.stage == key and not w.generate_button.isEnabled()
         text = f"第 {number} 次回应\n\n第二段 🍃\n"
         assert len(server) == number
@@ -337,6 +352,7 @@ def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, mon
         previous.append(text)
         w.save_button.click()
         assert not w.dirty and w.stage == key
+        assert w.status._state._text.text() == "作品已保存"
         actual, model = preview(w.preview_button)
         assert "已发送" in model and "writer-v2" in model
         assert actual == before and len(server) == number
@@ -362,6 +378,7 @@ def test_missing_or_unsaved_input_only_affects_generation(workspace, server, tmp
     begin(w, tmp_path / "作者目录")
     w.rail.rows["structure"].click()
     w.generate_button.click()
+    assert "未发送请求" in w.status._state._text.text() and "人物设计" in w.status.context()
     assert "世界设定" in w.problem.text() and "人物设计" in w.problem.text()
     assert not server and w.stage == "structure"
     w._set_material("world", "新规则")
@@ -390,6 +407,86 @@ def test_missing_or_unsaved_input_only_affects_generation(workspace, server, tmp
     assert "后续章节" in w.status._context.text()
     assert w.book.chapters[2].startswith("第 1 次回应")
     assert len(server) == 1
+
+
+def test_status_click_shows_one_summary_without_request_details(workspace, server, tmp_path, monkeypatch):
+    w = workspace
+    begin(w, tmp_path / "简要状态")
+    bar = w.status
+    summaries = []
+    monkeypatch.setattr(QToolTip, "showText", lambda _, text, *args: summaries.append(text))
+    w.rail.rows["world"].click()
+    w.generate_button.click()
+    QTest.mouseClick(bar._state._text, Qt.LeftButton)
+    assert summaries == ["世界设定 · 正在发送请求"]
+    wait(w)
+    QTest.mouseClick(bar._context, Qt.LeftButton)
+    assert summaries[-1] == "世界设定已生成 · 未保存"
+    assert w.save()
+    w.parameters_page.idea_edit.setPlainText("私密材料")
+    assert w.save()
+    QTest.keyClick(bar._state, Qt.Key_Return)
+    assert summaries[-1] == "作品已保存 · 可能受影响：世界设定（保留原文）"
+    w.parameters_page.idea_edit.setPlainText("尚未保存的修改")
+    QTest.mouseClick(bar._state, Qt.LeftButton)
+    assert summaries[-1].startswith("作品未保存")
+    assert w.save()
+    assert len(server) == 1 and QApplication.activeModalWidget() is None
+    assert not any(b.text() == "请求记录" for b in w.findChildren(QPushButton))
+    assert w.new_project(tmp_path / "新作品")
+    QTest.mouseClick(bar._context, Qt.LeftButton)
+    assert len(summaries) == 4
+
+
+def test_chapter_status_checks_actual_content_after_removing_markdown(workspace, tmp_path, monkeypatch):
+    from core.generation.novel import RequestRecord, Usage
+
+    w = workspace
+    begin(w, tmp_path / "空章节")
+    for stage in MATERIALS:
+        w._set_material(stage, STAGES[stage])
+    assert w.save()
+    w.rail.rows["chapters"].click()
+
+    def reply(config, messages, token, *, progress):
+        return text_model.Reply("```text\n\n```", RequestRecord(messages, config.provider, "m", "", Usage(), "stop"))
+
+    monkeypatch.setattr(text_model, "complete", reply)
+    w.generate_button.click()
+    wait(w)
+    assert not w.book.chapters and w.generate_button.isEnabled()
+    assert w.status._state._text.text() == "第 1 章 · 未返回有效内容"
+
+
+@pytest.mark.parametrize("outcome", ["config", "failure", "length"])
+def test_writing_status_distinguishes_errors_and_partial_output(workspace, monkeypatch, tmp_path, outcome):
+    w = workspace
+    begin(w, tmp_path / "生成状态")
+    w.rail.rows["world"].click()
+    calls = []
+
+    def fail_config(provider):
+        raise ValueError("请配置服务")
+
+    def reply(config, messages, token, *, progress):
+        from core.generation.novel import RequestRecord, Usage
+
+        progress("正在请求模型")
+        calls.append(messages)
+        if outcome == "failure":
+            raise ValueError("无法连接模型服务")
+        return text_model.Reply("残缺的结果", RequestRecord(messages, config.provider, "m", "", Usage(), "length"))
+
+    if outcome == "config":
+        monkeypatch.setattr(api, "get_config", fail_config)
+    monkeypatch.setattr(text_model, "complete", reply)
+    w.generate_button.click()
+    wait(w)
+    state = w.status._state._text.text()
+    assert "已生成" not in state and w.problem.isVisible()
+    assert {"config": "未发送请求", "failure": "请求失败", "length": "不完整"}[outcome] in state
+    assert len(calls) == int(outcome != "config")
+    assert w.book.texts["world"] == ("残缺的结果" if outcome == "length" else "")
 
 
 def test_discussion_preview_without_a_question(workspace, server):
@@ -450,9 +547,9 @@ def test_discussion_meter_tracks_current_preview_and_project_total(workspace, mo
     panel.send.click()
     w._refresh_capacity()
     assert meter.ring.isVisible() and w.status._stop.isVisible()
-    pending = panel.pending_reply
-    assert pending is not None and pending in contexts[-1].messages
-    payload = {"messages": [asdict(message) for message in contexts[-1].messages if message is not pending],
+    assert panel.pending_reply is None and panel.progress.isVisible()
+    assert contexts[-1].question == "甲乙丙" and "正在思考" not in str(contexts[-1].messages)
+    payload = {"messages": [asdict(message) for message in contexts[-1].messages],
                **api.request_options(w.selected_model()), "tools": tool_specs()}
     estimated = text_model.estimate_tokens(json.dumps(payload, ensure_ascii=False))
     assert meter.capacity.text() == f"约 {estimated:,} / 256K"
@@ -518,8 +615,6 @@ def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path, 
     assert server[0]["messages"][-1]["content"].count("他没上船。") == 1
     assert "第 1 章正文 · 第 2–3 行" in before
     assert not panel.input.toPlainText() and not panel.session.quote
-    recorded, usage = preview(panel.trace_button)
-    assert "这句话怎么理解？" in recorded and "第 1 次回应" in recorded and "合计 20" in usage
     assert "【作者的问题】" not in preview(panel.preview)[0]
     w.rail.rows["world"].click()
     panel.input.setPlainText("接下来呢？")
@@ -552,8 +647,98 @@ def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path, 
     assert len(panel.session.messages) == 4 and panel.session.messages[0].content == "这句话怎么理解？"
     assert "雨停了" in panel.session.turns[0].quote
     assert panel.session.turns[0].quote_source.first_line == 2
-    assert "单独一段讨论" in preview(panel.trace_button)[0]
     assert w.book.chapters == {1: text}
+
+
+def test_discussion_progress_updates_only_the_tail_and_stays_with_its_reply(workspace):
+    panel = workspace.revision_panel
+    panel.accept_reply("前一轮", "这是较长的回答。\n\n" * 40, DiscussionTurn(0, "world", None, ""))
+    panel.input.setPlainText("查阅各章")
+    panel.begin_pending(DiscussionTurn(2, "world", None, ""))
+    QApplication.processEvents()
+    bar = panel.scroll.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(20)
+    first = panel.messages.itemAt(0).widget()
+    for chapter in range(1, 6):
+        panel.lookup_finished(f"已查阅第 {chapter} 章正文")
+        panel.set_progress("正在结合查阅结果继续思考…")
+    QApplication.processEvents()
+    assert bar.value() == 20 and first is panel.messages.itemAt(0).widget()
+    assert "共 5 条" in panel.progress.text()
+    assert "第 2 章" not in panel.progress.text() and "第 5 章" in panel.progress.text()
+    panel.finish_pending("已核对。")
+    panel.new_button.click()
+    QApplication.processEvents()
+    assert not any(label.isVisible() for label in panel.findChildren(QLabel, "NovelLookup"))
+    panel.history.setCurrentIndex(1)
+    QApplication.processEvents()
+    assert any(label.isVisible() and "共 5 条" in label.text() for label in panel.findChildren(QLabel, "NovelLookup"))
+
+
+def test_live_discussion_steps_stay_out_of_book_and_writing_status(workspace, monkeypatch, tmp_path):
+    w = workspace
+    root = tmp_path / "动态讨论"
+    begin(w, root)
+    w.rail.rows["chapters"].click()
+    w.chapter_page.chapter.setValue(3)
+    w.chapter_page.editor.setPlainText("第三章的私密原文。")
+    panel = w.revision_panel
+    panel.allow_tools.click()
+    panel.input.setPlainText("她见过铜牌吗？")
+    panel.attach("第 3 章正文\n铜牌")
+    allow_lookup, allow_answer = threading.Event(), threading.Event()
+    original = discussion.run_tool
+    calls = []
+
+    def lookup(*args):
+        assert allow_lookup.wait(10)
+        return original(*args)
+
+    async def reply(config, messages, token, tools):
+        calls.append(list(messages))
+        if len(calls) == 1:
+            call = SimpleNamespace(id="lookup", type="function", function=SimpleNamespace(
+                name="read_chapter", arguments='{"chapter":3}'))
+            msg = SimpleNamespace(tool_calls=[call], content=None)
+            reason = "tool_calls"
+        else:
+            assert allow_answer.wait(10)
+            msg = SimpleNamespace(content="没有提及。")
+            reason = "stop"
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason=reason, message=msg)])
+
+    monkeypatch.setattr(discussion, "run_tool", lookup)
+    monkeypatch.setattr(text_model, "request_chat", reply)
+    try:
+        panel.send.click()
+        wait_until(lambda: "正在查阅第 3 章正文" in panel.progress.text())
+        assert panel.progress.isVisible() and not panel.session.messages
+        assert "已查阅" not in panel.progress.text()
+        assert not w.status.tasks.isVisible() and w.status._stop.isVisible()
+        assert w.save()
+        saved = ProjectFile.open(root)[1].conversations[0]
+        assert not saved.messages and saved.draft == "她见过铜牌吗？" and "铜牌" in saved.quote
+        allow_lookup.set()
+        wait_until(lambda: len(calls) == 2 and "继续思考" in panel.progress.text())
+        assert "已查阅第 3 章正文" in panel.progress.text()
+        assert "查阅" not in w.status._state._text.text() + w.status.context()
+        assert all(value not in panel.progress.text() for value in
+                   ("私密原文", "read_chapter", "chapter", "test-only-key", "example.invalid", "{"))
+    finally:
+        allow_lookup.set()
+        allow_answer.set()
+    wait(w)
+    assert not panel.progress.isVisible()
+    assert panel.findChild(QLabel, "NovelLookup").text() == "已查阅第 3 章正文"
+    assert panel.session.messages[-1].content == "没有提及。"
+    assert "已查阅第 3 章正文" not in preview(panel.preview)[0]
+    assert w.save()
+    raw = (root / FILENAME).read_text(encoding="utf-8")
+    assert all(text not in raw for text in ("正在思考", "已查阅第 3 章正文", "正在查阅", "回复完成"))
+    assert w.open_project(root)
+    assert not panel.progress.isVisible()
+    assert not any(label.isVisible() for label in panel.findChildren(QLabel, "NovelLookup"))
 
 
 @pytest.mark.parametrize("final_total", [7, None])
@@ -595,8 +780,8 @@ def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(
     assert all(x not in before for x in unsent)
     assert "当前讨论对象】第 1 章正文（未保存）" in before
     panel.send.click()
-    assert "这里能退票吗？" in panel.session.messages[-2].content
-    assert "AI 正在思考中" in panel.session.messages[-1].content
+    assert panel.findChild(MaterialPreview, "NovelUserMessage").toPlainText() == "这里能退票吗？"
+    assert not panel.session.messages and "正在思考" in panel.progress.text()
     w.chapter_page.chapter.setValue(2)
     w.chapter_page.editor.setPlainText("下一章在码头。")
     wait(w)
@@ -608,12 +793,11 @@ def test_discussion_tools_show_read_only_sources_and_keep_send_time_chapter(
     assert all(x not in str(calls[0]) for x in unsent)
     assert panel.session.turns[0].chapter == 1 and "第 2 章" in panel.target.text()
     assert not panel.progress.isVisible()
+    assert panel.findChild(QLabel, "NovelLookup").text() == "已查阅世界设定\n已查阅第 1 章正文"
     source_button = next(button for button in panel.findChildren(QPushButton) if button.text().startswith("来源"))
     sources, _ = preview(source_button)
     assert "第 1 章正文 · 第 1–2 行（未保存）" in sources
     assert "世界设定 · 第 1 行（未保存）" in sources
-    recorded, _ = preview(panel.trace_button)
-    assert '"stage":"world"' in recorded.replace("\\", "") and "只有渡口能退票" in recorded
     assert w.book.chapters == {1: "退票\n渡口有风。", 2: "下一章在码头。"}
 
 
@@ -657,10 +841,10 @@ def lookup_requests(workspace, monkeypatch, tmp_path):
     assert not workspace.rail.config_button.isEnabled()
     assert panel.decline_access.isVisible() and panel.cancel_access.isVisible()
     assert not panel.new_button.isEnabled() and not panel.allow_tools.isEnabled()
-    assert not panel.input.isVisible() and not panel.progress.isVisible()
+    assert not panel.input.isVisible() and panel.progress.isVisible()
+    assert "等待你决定是否允许本轮查阅" in panel.progress.text()
     assert not workspace.chapter_page.editor.isReadOnly() and not workspace.chat_runner.busy
     assert workspace.book.total_tokens == 10 and workspace.book.last_discussion is None
-    assert "等待作者决定" in preview(panel.trace_button)[0]
     return requests
 
 
@@ -685,6 +869,7 @@ def test_lookup_decision_in_panel(workspace, lookup_requests, tmp_path, choice):
     wait(w)
     panel.access_decided.emit(request, "allowed")
     assert not panel.access_request and panel.pending_reply is None
+    assert not panel.progress.isVisible()
     assert panel.input.isVisible() and not panel.input.isReadOnly()
     assert panel.new_button.isEnabled() and panel.allow_tools.isEnabled() and not panel.allow_tools.isChecked()
     assert w.rail.model_combo.isEnabled() and w.rail.config_button.isEnabled()
@@ -693,7 +878,6 @@ def test_lookup_decision_in_panel(workspace, lookup_requests, tmp_path, choice):
     assert turn.chapter == 6 and "他认出" in turn.quote and turn.quote_source.unsaved
     reply = panel.session.messages[-1].content
     assert "request_work_access" not in reply and "正在思考" not in reply
-    record, _ = preview(panel.trace_button)
     if choice == "allowed":
         assert len(lookup_requests) == 3 and len(lookup_requests[1][1]) == 6
         assert lookup_requests[1][0][1:] == lookup_requests[0][0][1:]
@@ -701,13 +885,13 @@ def test_lookup_decision_in_panel(workspace, lookup_requests, tmp_path, choice):
         expected = text_model.estimate_tokens(json.dumps(payload, ensure_ascii=False))
         assert estimated == f"约 {expected:,} / 256K"
         assert "捡到一枚铜牌" in lookup_requests[2][0][-1]["content"] and "钥匙" not in str(lookup_requests)
-        assert "见过" in reply and "作者允许本轮查阅" in record
+        assert "见过" in reply
         assert DiscussionSource("chapters", 5, 1, 1, True) in turn.sources
         assert w.book.total_tokens == 60 and w.book.last_discussion.attempted == 3
     else:
         assert len(lookup_requests) == 1 and w.book.total_tokens == 10
         if choice == "cancelled":
-            assert "已取消" in reply and "未追加请求" in record and w.book.last_discussion is None
+            assert "已取消" in reply and w.book.last_discussion is None
         else:
             assert "这里只写了" in reply and "尚不能确认" in reply
             assert w.book.last_discussion.access.decision == "declined"
@@ -773,7 +957,7 @@ def test_lookup_does_not_follow_project_or_survive_reopen(workspace, lookup_requ
     assert w.book.total_tokens == 10 and len(lookup_requests) == 1
 
 
-def test_lookup_error_keeps_request_record_and_only_counts_new_attempt(workspace, lookup_requests, monkeypatch):
+def test_lookup_error_keeps_limited_reply_and_only_counts_new_attempt(workspace, lookup_requests, monkeypatch):
     w = workspace
     panel = w.revision_panel
 
@@ -786,7 +970,6 @@ def test_lookup_error_keeps_request_record_and_only_counts_new_attempt(workspace
     assert w.book.last_discussion is None and (w.book.total_tokens, w.book.missing_usage) == (10, 1)
     assert len(panel.session.messages) == 2 and "查阅服务暂不可用" in panel.session.messages[-1].content
     assert "这里只写了他认出铜牌" in panel.session.messages[-1].content
-    assert "第 2 次请求未取得" in preview(panel.trace_button)[0]
     assert panel.access_request is None and panel.history.isEnabled() and not panel.allow_tools.isChecked()
 
 
@@ -815,6 +998,7 @@ def test_switch_close_open_save_and_discard_preserve_the_right_project(workspace
 
         bad_disk.setattr(novel_store, "_replace", fail)
         assert not w.can_leave() and not w.can_close()
+        assert w.status._state._text.text() == "保存失败"
         assert "不可写" in w.problem.text() and w.dirty
         assert "未保存设定" not in (root / FILENAME).read_text(encoding="utf-8")
         assert w.revision_panel.input.toPlainText() == "未保存讨论"
@@ -845,12 +1029,13 @@ def test_empty_reply_and_connection_error_preserve_input(workspace, monkeypatch,
     panel.attach("不要丢失引用")
     panel.send.click()
     wait(w)
-    assert len(calls) == 1 and "模拟断网" in w.problem.text()
+    assert len(calls) == 1 and "模拟断网" in panel.session.messages[1].content
+    assert not w.problem.isVisible() and not panel.progress.isVisible()
     assert panel.session.messages[0].content == "请帮我分析"
     assert "请求失败" in panel.session.messages[1].content
     assert panel.session.quote == "" and not panel.input.toPlainText() and not panel.send.isEnabled()
 
-    def empty(config, messages, token):
+    def empty(config, messages, token, *, progress):
         from core.generation.novel import RequestRecord, Usage
 
         calls.append(messages)
@@ -916,7 +1101,7 @@ def test_material_render_quote_save_and_plain_chapter(workspace, tmp_path, monke
     )
     calls = []
 
-    def reply(config, messages, token):
+    def reply(config, messages, token, *, progress):
         calls.append(messages)
         text = source if len(calls) <= 4 else "# 第一章 渡口\n\n　　**雨停了。**\n"
         return text_model.Reply(text, RequestRecord(messages, config.provider, "m", "", Usage(), "stop"))

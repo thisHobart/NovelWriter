@@ -194,7 +194,6 @@ def test_retry_feedback_preserves_original_phase_and_partial_progress():
 
 
 def test_real_sdk_transport_uses_only_the_shared_retry_layer(monkeypatch):
-    from types import SimpleNamespace
     from openai import AsyncOpenAI
     from core.common import api_providers
 
@@ -215,8 +214,8 @@ def test_real_sdk_transport_uses_only_the_shared_retry_layer(monkeypatch):
         options.append(kwargs["max_retries"])
         return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
 
-    monkeypatch.setattr(api_providers, "get_config", lambda _: SimpleNamespace(
-        api_key="offline-test", base_url="https://example.test/v1", model="offline"))
+    monkeypatch.setattr(api_providers, "get_config", lambda _: api_providers.APIConfig(
+        "offline", "https://example.test/v1", "offline", "offline-test", "chat"))
     monkeypatch.setattr(api_providers, "request_options", lambda _: {})
     monkeypatch.setattr(api_providers, "AsyncOpenAI", client)
     record = Mock()

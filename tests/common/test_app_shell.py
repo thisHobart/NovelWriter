@@ -39,7 +39,7 @@ def window(app, tmp_path, monkeypatch):
     # Offscreen, a question box would wait forever; tests that expect one replace this.
     monkeypatch.setattr(QMessageBox, "question", lambda *_: pytest.fail("unexpected question box"))
     monkeypatch.setattr(api, "get_config", lambda provider: api.APIConfig(
-        provider, "https://example.invalid/v1", "writer", "test"))
+        provider, "https://example.invalid/v1", "writer", "test", "chat"))
     window = MainWindow()
     assert novel(window).new_project(tmp_path / "novel")
     yield window
@@ -86,10 +86,11 @@ class NovelWork:
         workspace.rail.rows["world"].click()
         workspace.generate_button.click()
 
-    def __call__(self, config, messages, token):
+    def __call__(self, config, messages, token, *, progress):
         from core.generation.novel import RequestRecord, Usage
         from core.generation.text_model import Reply
 
+        progress("正在请求模型")
         self.entered.set()
         while not self.release.wait(0.03):
             token.raise_if_cancelled()
@@ -112,8 +113,10 @@ class VideoWork:
 
 def test_novel_task_runs_and_stops_from_the_status_bar(app, window, monkeypatch):
     work = NovelWork(window, monkeypatch)
+    assert window.status._state._text.text() == "世界设定 · 正在发送请求"
     wait_for(app, work.entered.is_set)
     assert novel(window).busy
+    assert window.status._state._text.text() == "世界设定 · 正在请求模型"
     assert not novel(window).rail.config_button.isEnabled()
     window.status._stop.click()
     wait_for(app, lambda: not novel(window).busy)
@@ -179,6 +182,8 @@ def test_discussion_can_run_with_writing_and_stop_independently(app, window, mon
     panel.send.click()
     wait_for(app, entered.is_set)
     assert w.runner.busy and w.chat_runner.busy
+    assert w.status.selected_task() == "writing" and "正在请求模型" in w.status._state._text.text()
+    assert "正在思考" in panel.progress.text() and "思考" not in w.status.context()
     assert w.save() and not w.dirty and not w.status._stop.isHidden()
     w.status.tasks.setCurrentIndex(w.status.tasks.findData("chat"))
     window.open_feature("video")
@@ -188,6 +193,7 @@ def test_discussion_can_run_with_writing_and_stop_independently(app, window, mon
     window.status._stop.click()
     wait_for(app, lambda: not w.chat_runner.busy)
     assert w.runner.busy and w.status.selected_task() == "writing"
+    assert "正在请求模型" in w.status._state._text.text() and not panel.progress.text()
     assert panel.session.draft == ""
     assert panel.session.messages[-2].content == "这条规则可信吗？"
     assert "已停止等待" in panel.session.messages[-1].content
@@ -229,7 +235,8 @@ def test_discussion_first_then_generate_both_finish_on_image_page(app, window, m
     entered = {key: threading.Event() for key in ("chat", "writing")}
     release = {key: threading.Event() for key in entered}
 
-    def respond(config, messages, token):
+    def respond(config, messages, token, *, progress):
+        progress("正在请求模型")
         entered["writing"].set()
         assert release["writing"].wait(8)
         token.raise_if_cancelled()
@@ -281,6 +288,7 @@ def test_discussion_first_then_generate_both_finish_on_image_page(app, window, m
     wait_for(app, lambda: not w.busy)
     assert window.status is image_status and image_status.context() == image_context
     assert w.book.texts["world"] == "生成的世界设定"
+    assert w.status._state._text.text() == "世界设定已生成 · 未保存"
     assert w.book.requests["world"].usage.actual == 5 and w.book.last_discussion.rounds[0].usage.actual == 5
     assert [m.content for m in panel.session.messages] == ["聊聊渡口", "讨论用的回答"]
     assert w.book.total_tokens == 10 and w.dirty

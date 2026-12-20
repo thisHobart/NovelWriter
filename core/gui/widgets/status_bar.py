@@ -13,9 +13,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter, QPaintEvent
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QWidget
+from PySide6.QtWidgets import (
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QSizePolicy,
+    QToolTip,
+    QWidget,
+)
 
 from core.gui import theme
 from core.gui.widgets.card import vline
@@ -30,6 +38,7 @@ class TaskText:
     target: str = ""
     location: str = ""
     stopping: bool = False
+    state: str = ""
 
 
 @dataclass
@@ -67,7 +76,6 @@ class ElidedStatusLabel(QLabel):
 
 class AppStatusBar(QWidget):
     cancel_requested = Signal()
-    state_clicked = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -90,10 +98,10 @@ class AppStatusBar(QWidget):
         layout.addWidget(self.task_count)
         self._tasks: dict[str, TaskDisplay] = {}
         self._task_notice: tuple[str, str] | None = None
+        self._summary = ""
+        self._compact = False
 
         self._state = IconLabel("空闲", "dot", theme.INK_400, 14)
-        self._state._text.setCursor(Qt.PointingHandCursor)
-        self._state._text.mousePressEvent = self._state_mouse_press
         layout.addWidget(self._state)
 
         self._sep = vline()
@@ -128,11 +136,40 @@ class AppStatusBar(QWidget):
         self._timer.timeout.connect(self._tick)
         self._started_at = 0.0
 
-    def _state_mouse_press(self, event) -> None:
-        if event.button() == Qt.LeftButton:
-            self.state_clicked.emit()
-        else:
-            event.ignore()
+    def use_compact_tasks(self) -> None:
+        """带用量表的工作区只在有多项任务可选时显示下拉框。"""
+        self._compact = True
+        self.layout().setSpacing(theme.SP[2])
+        self.tasks.setMinimumWidth(120)
+        self.tasks.setMaximumWidth(160)
+        self._progress.setFixedWidth(72)
+
+    def set_summary(self, text: str) -> None:
+        """仅提供摘要的工作区可点击状态或上下文，悬停仍能查看完整路径。"""
+        if text == self._summary:
+            return
+        if self._summary and QToolTip.text() == self._summary:
+            QToolTip.hideText()
+        if bool(text) != bool(self._summary):
+            for widget in (self._state, self._state._text, self._state._icon, self._context):
+                if text:
+                    widget.installEventFilter(self)
+                    widget.setCursor(Qt.PointingHandCursor)
+                else:
+                    widget.removeEventFilter(self)
+                    widget.unsetCursor()
+            self._state.setFocusPolicy(Qt.StrongFocus if text else Qt.NoFocus)
+        self._summary = text
+        self._state.setAccessibleDescription(text)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if self._summary and (
+            (event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton)
+            or (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space))
+        ):
+            QToolTip.showText(self._state.mapToGlobal(QPoint(0, 0)), self._summary, self)
+            return True
+        return super().eventFilter(watched, event)
 
     def start_task(self, channel: str, key: object, describe: Callable[[], TaskText]) -> None:
         """List a task under its channel; ``key`` tells later updates which task they are for."""
@@ -206,16 +243,17 @@ class AppStatusBar(QWidget):
                 if entry.result is None
                 else entry.result[1]
             )
-            label = " · ".join(part for part in (text.action, text.target, state) if part)
+            parts = (text.action, text.target) if self._compact else (text.action, text.target, state)
+            label = " · ".join(part for part in parts if part)
             self.tasks.addItem(label, channel)
             self.tasks.setItemData(self.tasks.count() - 1, state, Qt.ToolTipRole)
         index = self.tasks.findData(selected)
         self.tasks.setCurrentIndex(index if index >= 0 else 0)
         self.tasks.blockSignals(False)
-        self.tasks.setVisible(bool(self._tasks))
+        self.tasks.setVisible(len(self._tasks) > 1 if self._compact else bool(self._tasks))
         running = sum(entry.result is None for entry in self._tasks.values())
         self.task_count.setText(f"运行中 {running}")
-        self.task_count.setVisible(bool(self._tasks))
+        self.task_count.setVisible(bool(self._tasks) and not self._compact)
         self.render_task()
 
     def render_task(self, _index: int = -1) -> None:
@@ -230,7 +268,7 @@ class AppStatusBar(QWidget):
             self._render_task_notice()
             return
         text = entry.describe()
-        self._state.set_state("spinner", theme.ACCENT, text.action + "中…")
+        self._state.set_state("spinner", theme.ACCENT, text.state or text.action + "中…")
         self._context.setText(text.location)
         self._started_at = entry.started_at
         self._step_started_at = entry.started_at

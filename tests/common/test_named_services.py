@@ -103,6 +103,107 @@ def test_add_name_and_switch_services_without_typing_again(app, monkeypatch, set
     assert open_dialog(monkeypatch).selected_name() == "备用中转"
 
 
+def test_protocol_dropdown_defaults_to_responses_and_is_saved_per_service(app, monkeypatch, settings):
+    from core.common import api_providers, api_settings
+
+    # An existing service and its active copy predate the protocol field.
+    old = {"base_url": "http://127.0.0.1:8000/v1", "api_key": "", "model": "local-model"}
+    settings.write_text(json.dumps({
+        "version": 1, "providers": {"hosted-llm": old},
+        "named_services": {"active": "本地", "items": [{"name": "本地", **old}]},
+    }), encoding="utf-8")
+    assert api_providers.get_config("hosted-llm").protocol == "responses"
+    assert api_settings.form_values("hosted-llm")["protocol"] == "responses"
+    dialog = open_dialog(monkeypatch, names=["本地 Chat"])
+    combo = dialog.protocol_combo
+    assert not combo.isEditable() and not combo.isHidden()
+    assert [combo.itemText(i) for i in range(combo.count())] == ["Responses API", "Chat Completions"]
+    assert combo.currentData() == "responses"
+    choose(dialog, ADD)
+    assert combo.currentData() == "responses"
+    fill(dialog, "http://chat.example/v1", "", "chat-model")
+    combo.setCurrentIndex(combo.findData("chat"))
+    choose(dialog, "本地")
+    assert combo.currentData() == "responses"
+    choose(dialog, "本地 Chat")
+    assert combo.currentData() == "chat"
+    dialog.save_button.click()
+    stored = api_settings.named_services()
+    assert stored["items"][0]["protocol"] == api_providers.PROTOCOL_RESPONSES
+    assert stored["items"][1]["protocol"] == api_providers.PROTOCOL_CHAT
+    assert api_providers.get_config("hosted-llm").protocol == "chat"
+    reopened = open_dialog(monkeypatch)
+    assert reopened.protocol_combo.currentText() == "Chat Completions"
+    choose(reopened, "本地")
+    assert reopened.protocol_combo.currentText() == "Responses API"
+    reopened.save_button.click()
+    assert api_providers.get_config("hosted-llm").protocol == "responses"
+
+
+def test_probe_uses_unsaved_selection_without_changing_settings(app, monkeypatch, settings):
+    from core.common import api_settings
+    from core.gui import model_config_dialog
+
+    api_settings.save_provider("hosted-llm", "https://service.test/v1", "", "model")
+    before = settings.read_bytes()
+    dialog = open_dialog(monkeypatch)
+    protocols = []
+
+    def probe(config):
+        protocols.append(config.protocol)
+        return model_config_dialog.ProbeResult(config.model, 0.1, 3)
+
+    def run(work, **kwargs):
+        assert dialog.protocol_combo in kwargs["disable"]
+        kwargs["on_success"](work())
+
+    monkeypatch.setattr(model_config_dialog, "probe_connection", probe)
+    monkeypatch.setattr(dialog._test_runner, "run", run)
+    dialog.test_button.click()
+    assert not dialog.test_status.isHidden()
+    dialog.protocol_combo.setCurrentText("Chat Completions")
+    assert dialog.test_status.isHidden()
+    dialog.test_button.click()
+    assert protocols == ["responses", "chat"]
+    dialog.cancel_button.click()
+    assert settings.read_bytes() == before
+
+
+def test_protocol_arrow_opens_the_list_and_accepts_a_mouse_choice(app, monkeypatch, settings):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    dialog = open_dialog(monkeypatch)
+    dialog.show()
+    try:
+        app.processEvents()
+        combo = dialog.protocol_combo
+        assert combo.currentText() == "Responses API" and combo.isVisible()
+        QTest.mouseClick(combo, Qt.LeftButton, pos=QPoint(combo.width() - 14, combo.height() // 2))
+        app.processEvents()
+        view = combo.view()
+        assert view.isVisible()
+        option = combo.model().index(combo.findData("chat"), 0)
+        position = view.visualRect(option).center()
+        QTest.mouseMove(view.viewport(), position)
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=position)
+        assert combo.currentText() == "Chat Completions" and not view.isVisible()
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("damage", [{"protocol": []}, {"protocol": "unknown"}, {"model": None}])
+def test_broken_named_service_does_not_silently_switch_protocol(app, monkeypatch, settings, damage):
+    item = {"name": "测试", "base_url": "http://localhost/v1", "api_key": "", "model": "m"}
+    item.update(damage)
+    if item["model"] is None:
+        del item["model"]
+    settings.write_text(json.dumps({"version": 1, "providers": {},
+                                   "named_services": {"active": "测试", "items": [item]}}), encoding="utf-8")
+    dialog = open_dialog(monkeypatch)
+    assert dialog.error_label.text() and not dialog.save_button.isEnabled()
+
+
 def test_an_official_service_leaves_the_named_ones_and_the_one_in_use_alone(app, monkeypatch, settings):
     from core.common import api_providers, api_settings
 
@@ -118,6 +219,26 @@ def test_an_official_service_leaves_the_named_ones_and_the_one_in_use_alone(app,
     assert api_providers.get_config("deepseek").api_key == "sk-deepseek"
     assert api_providers.get_config("hosted-llm").base_url == "https://1pkapi.com/v1"
     assert api_settings.named_services()["active"] == "1pkapi"
+
+
+def test_switch_to_official_service_saves_named_protocol_and_active_copy_together(app, monkeypatch, settings):
+    from unittest.mock import Mock
+    from core.common import api_providers, api_settings
+
+    api_settings.save_provider("hosted-llm", "https://service.test/v1", "", "writer")
+    dialog = open_dialog(monkeypatch)
+    dialog.protocol_combo.setCurrentText("Chat Completions")
+    choose(dialog, "DeepSeek 官方")
+    assert dialog.protocol_combo.currentData() == "responses"
+    dialog.key_edit.setText("deepseek-key")
+    write = Mock(wraps=api_settings._write)
+    monkeypatch.setattr(api_settings, "_write", write)
+    dialog.save_button.click()
+    assert api_providers.get_config("deepseek").protocol == "responses"
+    assert api_settings.named_services()["items"][0]["protocol"] == "chat"
+    assert api_providers.get_config("hosted-llm").protocol == "chat"
+    assert open_dialog(monkeypatch).protocol_combo.currentData() == "chat"
+    write.assert_called_once()
 
 
 def test_rename_refuses_a_name_already_in_the_list(app, monkeypatch, settings):
@@ -136,8 +257,8 @@ def test_rename_refuses_a_name_already_in_the_list(app, monkeypatch, settings):
     assert shown(dialog) == ("https://1pkapi.com/v1", "sk-one", "gpt-6.2-sol")
     dialog.save_button.click()
     assert api_settings.named_services() == {"active": "主力", "items": [
-        {"name": "第三方 API", "base_url": "http://127.0.0.1:8000/v1", "api_key": "", "model": ""},
-        {"name": "主力", "base_url": "https://1pkapi.com/v1", "api_key": "sk-one", "model": "gpt-6.2-sol"},
+        {"name": "第三方 API", "base_url": "http://127.0.0.1:8000/v1", "api_key": "", "model": "", "protocol": "responses"},
+        {"name": "主力", "base_url": "https://1pkapi.com/v1", "api_key": "sk-one", "model": "gpt-6.2-sol", "protocol": "responses"},
     ]}
 
 

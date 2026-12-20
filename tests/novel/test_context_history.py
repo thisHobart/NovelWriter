@@ -101,7 +101,7 @@ def test_run_records_sent_messages_and_actual_token_cost(monkeypatch):
                                usage=usage)
 
     monkeypatch.setattr(text_model, "request_chat", respond)
-    config = APIConfig("hosted-llm", "https://test.invalid", "test", "private-key")
+    config = APIConfig("hosted-llm", "https://test.invalid", "test", "private-key", "chat")
     row = run.run_case("history-long", config=config)
     assert row["trace"]["messages"] == tuple(sent)
     assert row["metrics"]["peak_input_tokens"] == 200

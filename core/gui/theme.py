@@ -67,6 +67,7 @@ def build_qss() -> str:
 
 QWidget#Root {{ background: {SURFACE}; }}
 QDialog#ModelConfigDialog {{ background: {SURFACE}; }}
+QDialog#ModelConfigDialog QComboBox::down-arrow {{ image: none; }}
 QLabel#FormError {{ color: {DANGER}; font-size: {FS_SM}px; }}
 QLabel#ProbeStatus {{ color: {INK_600}; font-size: {FS_SM}px; }}
 QLabel#ProbeStatus[state="success"] {{ color: {SUCCESS}; }}
@@ -104,6 +105,11 @@ QPlainTextEdit#NovelChatInput:focus, QPlainTextEdit#NovelIdea:focus,
 QComboBox#NovelChapter:focus {{ border-color: {ACCENT}; }}
 QWidget#RevisionPanel {{ background: {CANVAS}; border-left: 1px solid {LINE}; }}
 QWidget#DiscussionHistory {{ background: {CANVAS}; }}
+QLabel#NovelProgress, QLabel#NovelLookup {{
+    font-size: {FS_SM}px; color: {ACCENT}; background: {ACCENT_TINT};
+    border-radius: {RADIUS}px; padding: 7px 9px;
+}}
+QLabel#NovelLookup {{ color: {INK_600}; background: {SURFACE}; }}
 QPushButton#NovelMode:checked {{ background: {ACCENT_TINT}; color: {ACCENT}; border-color: {ACCENT}; }}
 QTextEdit#NovelReply {{ background: {CANVAS}; border: none; }}
 QTextEdit#NovelUserMessage {{ background: {ACCENT_TINT}; border: none; border-radius: 5px; padding: 8px; }}

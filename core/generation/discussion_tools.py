@@ -9,7 +9,7 @@ from operator import itemgetter
 
 from core.common.cancellation import CancelToken
 from core.generation.discussion_context import DiscussionSnapshot
-from core.generation.novel import MATERIALS, STAGES, DiscussionSource
+from core.generation.novel import MATERIALS, SOURCE_LABELS, STAGES, DiscussionSource
 
 MATERIAL_KEYS = ("parameters", *MATERIALS, "prose_style")
 STAGE = {"type": "string", "enum": list(STAGES)}
@@ -99,6 +99,27 @@ def validate_arguments(name: str, args: dict) -> None:
 class ToolResult:
     data: dict
     sources: tuple[DiscussionSource, ...] = ()
+
+
+def tool_action(name: str, args: dict) -> str:
+    """只用校验过的范围生成中文动作。搜索词、原文和协议字段不进入进度。"""
+    if name == "get_work_overview":
+        return "查看作品目录"
+    if name == "read_material":
+        return "查阅" + SOURCE_LABELS[args["stage"]]
+    chapter = args.get("chapter")
+    if name == "read_chapter":
+        return f"查阅第 {chapter} 章正文"
+    if name == "read_chapter_plan":
+        return f"查看第 {chapter} 章规划"
+    scope = f"第 {chapter} 章正文" if chapter else SOURCE_LABELS.get(args.get("stage"), "作品内容")
+    if name == "search_work":
+        return "搜索" + scope
+    if name == "read_passage":
+        first, last = args["first_line"], args["last_line"]
+        lines = str(first) if first == last else f"{first}–{last}"
+        return f"读取{scope}第 {lines} 行"
+    return "查阅作品"
 
 
 def _source(source: DiscussionSource) -> dict:

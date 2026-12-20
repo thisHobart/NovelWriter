@@ -134,7 +134,7 @@ def test_actual_sdk_text_images_and_comfy_execute_together_with_frozen_video(
 ):
     repository, image, _ = ready
     for save, host in ((api_settings.save_provider, "generate"), (service_settings.save_review, "review")):
-        save("hosted-llm", f"https://{host}.test/v1", "test-key", host)
+        save("hosted-llm", f"https://{host}.test/v1", "test-key", host, protocol="chat")
     events = {name: threading.Event() for name in ("text", "image", "video")}
     releases = {name: threading.Event() for name in events}
     calls = []

@@ -37,7 +37,7 @@ def _respond(monkeypatch, raw, finish="stop"):
 
 
 def _config():
-    return APIConfig("hosted-llm", "https://example.invalid/v1", "writer", "private-key")
+    return APIConfig("hosted-llm", "https://example.invalid/v1", "writer", "private-key", "chat")
 
 
 def test_backfill_uses_original_selection_and_source_after_edit(prepared, monkeypatch):

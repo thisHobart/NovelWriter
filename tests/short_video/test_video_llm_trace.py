@@ -1,7 +1,6 @@
 """Full console diagnostics stay opt-in, redact credentials and preserve requests."""
 
 import json
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -53,8 +52,8 @@ def test_console_failure_does_not_fail_or_repeat_request(monkeypatch, failure):
 def test_real_sdk_trace_shows_usage_truncation_and_masks_actual_api_key(monkeypatch, capsys):
     monkeypatch.setenv("NOVELWRITER_LLM_TRACE", "1")
     key = "test-active-api-key"
-    monkeypatch.setattr(api_providers, "get_config", lambda _: SimpleNamespace(
-        base_url="https://example.test/v1", api_key=key, model="trace-model"))
+    monkeypatch.setattr(api_providers, "get_config", lambda _: api_providers.APIConfig(
+        "offline", "https://example.test/v1", "trace-model", key, "chat"))
     monkeypatch.setattr(api_providers, "request_options", lambda _: {})
     calls = []
 
@@ -90,6 +89,50 @@ def test_real_sdk_trace_shows_usage_truncation_and_masks_actual_api_key(monkeypa
         with pytest.raises(llm.WorkspaceError, match="消息格式无效"):
             llm.ScriptLLM("offline")(bad)
     assert len(calls) == 2
+
+
+def test_responses_tools_and_usage_work_with_tracing_and_evaluation(monkeypatch, capsys):
+    from tools.shot_chat_eval.capture import Capture
+
+    config = api_providers.APIConfig("hosted-llm", "https://example.test/v1", "vision", "local-key")
+    monkeypatch.setenv("NOVELWRITER_LLM_TRACE", "1")
+    monkeypatch.setattr(api_providers, "get_config", lambda _: config)
+    requests = []
+    call = {"type": "function_call", "call_id": "search-1", "name": "list_project_images",
+            "arguments": '{"count_only":true}'}
+
+    def handler(request):
+        assert request.url.path == "/v1/responses"
+        requests.append(json.loads(request.content))
+        output = [dict(call, id="fc-1")] if len(requests) == 1 else [{
+            "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "有两张。"}],
+        }]
+        return httpx.Response(200, json={
+            "id": "resp", "object": "response", "model": "vision", "status": "completed",
+            "output": output, "usage": {"input_tokens": 7, "output_tokens": 5, "total_tokens": 12},
+        })
+
+    monkeypatch.setattr(api_providers, "AsyncOpenAI", lambda **options: AsyncOpenAI(
+        **options, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))))
+    sender = llm.ScriptLLM("hosted-llm", network_retries=0)
+    tools = [{"type": "function", "function": {"name": "list_project_images",
+              "parameters": {"type": "object", "properties": {"count_only": {"type": "boolean"}}}}}]
+    messages = [{"role": "user", "content": "有几张图片？"}]
+    capture = Capture(5, config.api_key, direct=False)
+    with capture.installed():
+        first = sender.with_tools(messages, tools)
+        assert first["tool_calls"] == [{"id": "search-1", "type": "function", "function": {
+            "name": call["name"], "arguments": call["arguments"],
+        }}]
+        result = {"role": "tool", "tool_call_id": "search-1", "content": '{"total":2}'}
+        second = sender.with_tools([*messages, first, result], tools)
+    assert second == {"role": "assistant", "content": "有两张。"}
+    assert len(requests) == len(capture.requests) == 2 and capture.tools[0]["sent_to_model"]
+    assert capture.requests[0]["response"]["usage"]["total_tokens"] == 12
+    assert requests[1]["input"] == [*messages, call, {
+        "type": "function_call_output", "call_id": "search-1", "output": result["content"],
+    }]
+    assert '"total_tokens": 12' in capsys.readouterr().err
 
 
 def test_transport_error_is_traced_without_retry_for_local_failure(monkeypatch, capsys):

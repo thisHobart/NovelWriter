@@ -56,8 +56,8 @@ TaskContext 包含 `resumable` 与当前请求的 `network_retries`；其余 `ac
 
 ### 2.1 生成与校验模型配置
 
-- `ModelConfigDialog(provider, parent=None, *, purpose="generation")` 复用服务商、接口地址、API 密钥、模型及获取列表／测试连接，`purpose="review"` 使用独立配置。
-- `api_settings.save_provider(..., purpose="review")` 写入 `llm_settings.json.review={provider, providers:{服务商:{base_url,api_key,model}}}`；原 `providers` 继续用于生成与聊天，互不覆盖。
+- `ModelConfigDialog` 复用服务商、接口地址、接口协议、API 密钥、模型及获取列表和测试连接。校验模型使用独立的 `REVIEW_SERVICE` 配置。两个文字服务均默认选择 Responses API，可分别切换至 Chat Completions。
+- `service_settings.save_review` 在 `llm_settings.json` 的 `review.providers` 中按服务商保存 `base_url`、`api_key`、`model` 和 `protocol`。生成与聊天使用顶层 `providers`。旧记录缺少 `protocol` 时使用 `responses`。生图接口沿用 `/images/generations`，不参与文字协议切换。
 - `review_provider()` 读取校验所选服务；`get_review_config(provider=None)` 只读取显式校验配置，不回退到生成或环境变量。缺失时 `prepare` 返回 `REVIEW_CONFIGURATION_MISSING`，不发送生成请求。
 - 阶段命令与组合父任务冻结 `review_model_snapshot={provider, model, endpoint_hash}`；密钥不写任务，允许更新密钥。恢复／每次实际请求前校验当前模型及接口指纹；变化返回 `REVIEW_CONFIGURATION_CHANGED`，可恢复原配置继续或重新生成。
 - `ScriptLLM(..., purpose="review")` 使用校验配置，处理quality_check及审阅格式反馈修复；初稿、生成格式修复与唯一一次质量修订使用生成配置。调用记录的format_attempt分别表示相应用途的0／1次格式修复。聊天使用生成配置，不进入校验循环。
@@ -327,7 +327,7 @@ review.check_candidate 分别检查故事因果与已有结果、视频声画容
 - 不提供原文：动作、对白、旁白和声音只依据本镜分镜。本镜发给模型时去掉 `source_refs`，没有原文时这些位置没有意义。旧任务检查点中残留的原文片段也不再发送。
 - 补充资料只有相邻镜头的画面、场景、人物与道具引用，不包含邻镜提示词。补充上限为 `min(6000, max_context_chars // 4)` 个序列化字符，依次尝试前镜、后镜；无法容纳的完整项省略并标记在程序侧 `supplement_manifest`。
 - 模型看到单镜头、相邻镜头、统一资产列表、实际视频输入及必要配置要求；完整集合、版本控制、图片哈希、节点和来源ID以及提交绑定保留在程序侧。
-- 生成、修订和生成格式修复均发送本镜实际选中的图片。在 Chat Completions 的用户消息中，先放文字 Prompt，再按冻结编号和首尾帧顺序，每张以用途标签紧跟一个 `image_url` 图像输入。文件名只辅助定位。图片按哈希校验，原始文件合计上限为 20 MiB。检查点只保存输入绑定及文本，图像编码不写进项目或诊断日志。生成模型需支持多图，审阅仍使用文字和图片名称。
+- 生成、修订和生成格式修复均发送本镜实际选中的图片。用户消息先放文字提示词，再按冻结编号和首尾帧顺序依次放入用途标签和图片。Responses 使用 `input_text` 和 `input_image`，Chat 使用 `text` 和 `image_url`。文件名只辅助定位。图片按哈希校验，原始文件合计上限为 20 MiB。检查点只保存输入绑定及文本，图像编码不写进项目或诊断日志。生成模型需支持多图，审阅仍使用文字和图片名称。
 - 初次请求优先采用非空人工编辑正文，否则采用该镜头已有正文，作为一次出现的措辞参考。修订只带最新正文和本轮反馈。
 - 生成与格式修复均只返回以下两字段，不接受完整集合、其他镜头或额外字段：
 

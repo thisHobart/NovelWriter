@@ -14,6 +14,7 @@ from core.generation.discussion_context import RULES, DiscussionContext, style_r
 from core.generation.discussion_tools import (
     parse_arguments,
     run_tool,
+    tool_action,
     tool_specs,
     validate_arguments,
 )
@@ -29,14 +30,6 @@ from core.generation.writing import display_messages
 
 MAX_TOOL_ROUNDS = 8
 MAX_CALLS_PER_ROUND = 12
-TOOL_LABELS = {
-    "get_work_overview": "正在查看作品目录…",
-    "read_material": "正在查阅阶段材料…",
-    "read_chapter": "正在阅读章节正文…",
-    "read_chapter_plan": "正在查看章节规划…",
-    "search_work": "正在搜索相关内容…",
-    "read_passage": "正在读取原文片段…",
-}
 
 
 @dataclass(frozen=True)
@@ -92,6 +85,45 @@ def _calls(message: object, previous_ids: set[str], clean: Callable[[str], str],
     return tuple(calls)
 
 
+def _lookup(
+    call: ToolExchange, context: DiscussionContext, token: CancelToken,
+    seen: set[tuple[str, str]], progress: Callable[[str, float], None],
+) -> tuple[ToolExchange, tuple[DiscussionSource, ...], str]:
+    """工具原文留给模型。进度只报告本地确认的动作和结果。"""
+    def skipped(error: str, status: str) -> tuple[ToolExchange, tuple[DiscussionSource, ...], str]:
+        return replace(call, result=_json({"error": error})), (), status
+
+    duplicate = "重复查阅，当前快照未改变，请使用此前的结果"
+    try:
+        args = parse_arguments(call.arguments)
+        validate_arguments(call.name, args)
+    except ValueError as exc:
+        invalid = (call.name, call.arguments)
+        if invalid in seen:
+            return skipped(duplicate, "已跳过重复查阅")
+        seen.add(invalid)
+        return skipped(str(exc), "查阅请求无效，未执行")
+
+    action = tool_action(call.name, args)
+    fingerprint = (call.name, _json(dict(sorted(args.items()))))
+    if fingerprint in seen:
+        return skipped(duplicate, action + " · 已跳过重复查阅")
+    seen.add(fingerprint)
+    if call.name == "read_material" and args["stage"] == "prose_style" and context.snapshot.prose_style is None:
+        return skipped("正文文笔风格已关闭，无法查阅", "正文文笔风格已关闭，未查阅")
+
+    progress(f"正在{action}…", -1)
+    try:
+        data = run_tool(context.snapshot, call.name, args, token)
+    except ValueError as exc:
+        return skipped(str(exc), action + "未成功")
+    outcome = "已" + action
+    if call.name == "search_work":
+        count = len(data.sources)
+        outcome += f" · 找到 {count} 处" if count else " · 未找到匹配内容"
+    return replace(call, result=_json(data.data), executed=True), data.sources, outcome
+
+
 @dataclass(frozen=True)
 class DiscussionResult:
     trace: DiscussionTrace
@@ -104,7 +136,8 @@ class DiscussionResult:
 
 
 async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelToken,
-               progress: Callable[[str, float], None], policy: ToolCallPolicy) -> DiscussionResult:
+               progress: Callable[[str, float], None], policy: ToolCallPolicy,
+               on_lookup: Callable[[str], None]) -> DiscussionResult:
     max_rounds = policy.max_rounds if policy.max_rounds is not None else MAX_TOOL_ROUNDS
     max_calls_per_round = (policy.max_calls_per_round if policy.max_calls_per_round is not None
                            else MAX_CALLS_PER_ROUND)
@@ -132,7 +165,10 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
     try:
         for round_number in range(1, max_rounds + 2):
             token.raise_if_cancelled()
-            progress("正在思考中…", -1)
+            if round_number == 1:
+                progress("正在思考，判断是否需要查阅…", -1)
+            else:
+                progress("正在结合查阅结果继续思考…", -1)
             attempted += 1
             response = await text_model.request_chat(config, messages, token, specs)
             choices = getattr(response, "choices", None)
@@ -176,52 +212,31 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
                 if request and request.needs_style and context.snapshot.prose_style is None:
                     return finish(text=request.answer, notice="正文文笔风格已关闭，未发起查阅。")
                 if request and specs:
-                    return finish(error="本轮已允许查阅，模型仍要求授权。请检查请求记录。")
+                    return finish(error="本轮已允许查阅，模型仍要求授权。请重新发送问题。")
                 answer = request.answer if request else reply.text
                 if context.historical_quote:
                     rendered = None if notice else context.historical_quote.render(answer)
                     if rendered is None:
-                        return finish(notice=notice or "未能回填上轮选段，请在请求记录中核对原始回复")
+                        return finish(notice=notice or "未能回填上轮选段，请重新发送问题")
                     answer = rendered
                 if request:
                     request.answer = answer
                     return replace(finish(), access_request=request)
+                progress("正在整理最终回答…", -1)
                 return finish(text=answer, notice=notice)
             if round_number > max_rounds:
                 raise ValueError("已达到作品查阅轮数上限，模型仍未给出文字回复")
 
             completed_calls = list(calls)
-            new_requests = 0
+            before = len(seen)
             for index, call in enumerate(calls):
                 token.raise_if_cancelled()
-                result = {"error": "重复查阅，当前快照未改变，请使用此前的结果"}
-                executed = False
-                invalid = (call.name, call.arguments)
-                try:
-                    args = parse_arguments(call.arguments)
-                    validate_arguments(call.name, args)
-                except ValueError as exc:
-                    if invalid not in seen:
-                        seen.add(invalid)
-                        new_requests += 1
-                        result = {"error": str(exc)}
-                else:
-                    fingerprint = (call.name, _json(dict(sorted(args.items()))))
-                    if fingerprint not in seen:
-                        seen.add(fingerprint)
-                        new_requests += 1
-                        try:
-                            data = run_tool(context.snapshot, call.name, args, token)
-                        except ValueError as exc:
-                            result = {"error": str(exc)}
-                        else:
-                            sources.update(dict.fromkeys(data.sources))
-                            result = data.data
-                            executed = True
-                completed_calls[index] = replace(call, result=_json(result), executed=executed)
+                completed, locations, outcome = _lookup(call, context, token, seen, progress)
+                sources.update(dict.fromkeys(locations))
+                completed_calls[index] = completed
                 rounds[-1] = replace(reply, calls=tuple(completed_calls))
-                progress(TOOL_LABELS.get(call.name, "正在查阅作品…") if executed else "查阅未完成", -1)
-            if not new_requests:
+                on_lookup(outcome)
+            if len(seen) == before:
                 raise ValueError("模型反复发出相同的查阅请求，本轮讨论已停止")
 
             assistant = _assistant(rounds[-1])
@@ -239,10 +254,11 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
 
 def discuss(config: api.APIConfig, context: DiscussionContext, token: CancelToken,
             progress: Callable[[str, float], None] = lambda *_: None,
-            *, policy: ToolCallPolicy = DISCUSSION_TOOL_POLICY) -> DiscussionResult:
+            *, policy: ToolCallPolicy = DISCUSSION_TOOL_POLICY,
+            on_lookup: Callable[[str], None] = lambda _: None) -> DiscussionResult:
     if not context.question.strip():
         raise ValueError("请先输入要讨论的问题")
-    return asyncio.run(_run(config, context, token, progress, policy))
+    return asyncio.run(_run(config, context, token, progress, policy, on_lookup))
 
 
 def resolve_without_tools(first: DiscussionResult, *, cancel: bool) -> DiscussionResult:
@@ -267,13 +283,14 @@ def context_with_permission(context: DiscussionContext) -> DiscussionContext:
 def continue_with_tools(
     config: api.APIConfig, first: DiscussionResult, token: CancelToken,
     progress: Callable[[str, float], None] = lambda *_: None,
+    *, on_lookup: Callable[[str], None] = lambda _: None,
 ) -> DiscussionResult:
     """仅在作者允许后调用。复用原始材料、引用和历史，不重读编辑区或加入临时答复。"""
     if (first.access_request is None or config.provider != first.trace.provider
             or config.model != first.trace.model):
         raise ValueError("查阅申请与本轮讨论不符")
     granted = context_with_permission(first.access_request.take_context())
-    result = discuss(config, granted, token, progress)
+    result = discuss(config, granted, token, progress, on_lookup=on_lookup)
     trace = replace(first.trace, rounds=first.trace.rounds + result.trace.rounds,
                     attempted=first.trace.attempted + result.trace.attempted,
                     access=DiscussionAccess("allowed", granted.messages[0].content, result.trace.tools))
@@ -297,45 +314,3 @@ def preview_text(context: DiscussionContext) -> str:
     if not context.allow_tools:
         return text + "\n\n── 作品查阅工具已关闭 ──\n若缺少依据，AI 可申请本轮查阅，允许前不提供工具。"
     return text + "\n\n── 随请求发送的只读工具 ──\n" + _json(tool_specs(context.snapshot), indent=2)
-
-
-def trace_text(trace: DiscussionTrace) -> str:
-    heading = "首次请求消息" if trace.attempted else "准备发送的消息"
-    parts = [f"── {heading} ──\n" + display_messages(trace.messages)]
-    tools = json.loads(trace.tools)
-    if tools:
-        parts.append("── 每次请求的工具定义 ──\n" + _json(tools, indent=2))
-    elif trace.access:
-        parts.append("── 首次请求未提供查阅工具 ──")
-    if json.loads(trace.options):
-        parts.append("── 每次请求的服务选项 ──\n" + trace.options)
-    for number, reply in enumerate(trace.rounds, 1):
-        detail = f"── 第 {number} 次响应 ──\n{reply.usage_label()}"
-        if reply.returned_model:
-            detail += f" · {reply.returned_model}"
-        if reply.finish_reason:
-            detail += f" · {reply.finish_reason}"
-        if reply.calls:
-            detail += "\n" + _json(_assistant(reply), indent=2)
-            if number < trace.attempted:
-                detail += "\n下一次请求沿用之前的消息，并追加上方工具调用及以下工具返回。"
-            for call in reply.calls:
-                if call.result:
-                    status = "已查阅" if call.executed else "未完成"
-                    detail += f"\n{status} · {call.name} · tool_call_id={call.call_id}\n"
-                    detail += _json(json.loads(call.result), indent=2)
-        elif reply.text:
-            detail += "\n" + reply.text
-        parts.append(detail)
-        if number == 1 and trace.access:
-            access = trace.access
-            if access.decision == "allowed":
-                parts.append("── 作者允许本轮查阅 ──\n后续请求沿用首次的问题、引用和材料，替换系统消息并提供工具。"
-                             "\n\n" + access.system + "\n\n" + _json(json.loads(access.tools), indent=2))
-            elif access.decision == "declined":
-                parts.append("── 作者选择仅依据现有资料回答，未追加请求 ──")
-            else:
-                parts.append("── 作者取消本轮，未追加请求 ──")
-    if trace.attempted > len(trace.rounds):
-        parts.append(f"── 第 {trace.attempted} 次请求未取得可记录响应 ──")
-    return "\n\n".join(parts)

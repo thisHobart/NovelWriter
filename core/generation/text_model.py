@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from httpx import InvalidURL
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIError
 from openai.types.chat import ChatCompletion
 
+from core.common import api_protocol
 from core.common import api_providers as api
 from core.common.cancellation import CancelToken
 from core.generation.novel import Message, RequestRecord, Usage
@@ -47,19 +48,17 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(cjk / 1.5 + (len(text) - cjk) / 4)
 
 
-async def _send_chat(config: api.APIConfig, messages: list[dict], token: CancelToken,
-                     tools: list[dict] | None = None) -> ChatCompletion:
+async def _send(config: api.APIConfig, messages: list[dict], token: CancelToken,
+                progress: Callable[[str], None] | None = None, *,
+                tools: list[dict] | None = None) -> ChatCompletion:
     token.raise_if_cancelled()
     async with api.AsyncOpenAI(api_key=config.api_key, base_url=config.base_url,
                                max_retries=0) as client:
         token.raise_if_cancelled()
-        task = asyncio.create_task(client.chat.completions.create(
-            model=config.model,
-            messages=messages,
-            extra_body=api.request_options(config.provider),
-            **({"tools": tools} if tools else {}),
-        ))
+        task = asyncio.create_task(api_protocol.create_completion(client, config, messages, tools=tools))
         try:
+            if progress:
+                progress("正在请求模型")
             while not task.done():
                 await asyncio.wait({task}, timeout=0.1)
                 token.raise_if_cancelled()
@@ -68,10 +67,6 @@ async def _send_chat(config: api.APIConfig, messages: list[dict], token: CancelT
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-
-
-async def _send(config: api.APIConfig, messages: tuple[Message, ...], token: CancelToken) -> ChatCompletion:
-    return await _send_chat(config, [{"role": m.role, "content": m.content} for m in messages], token)
 
 
 def _tool_rejection(exc: APIStatusError) -> bool:
@@ -103,7 +98,7 @@ async def _checked(request: Awaitable[ChatCompletion], *, tools: bool = False) -
             401: "鉴权失败，请检查 API 密钥",
             402: "账户余额不足，请检查服务商账户余额",
             403: "当前账户没有模型访问权限",
-            404: "未找到接口或模型，请检查服务地址与模型名称",
+            404: "未找到接口或模型，请检查服务地址、接口协议与模型名称",
             413: "服务端拒绝过大的请求，请核对材料及模型上下文长度",
             429: "服务限流或配额不足，请检查服务商账户",
         }.get(exc.status_code, "模型服务请求失败")
@@ -112,6 +107,8 @@ async def _checked(request: Awaitable[ChatCompletion], *, tools: bool = False) -
         raise ValueError(f"{reason}（HTTP {exc.status_code}）") from None
     except InvalidURL:
         raise ValueError("模型服务地址无效，请检查连接配置") from None
+    except api_protocol.ProtocolError:
+        raise
     except (OpenAIError, ValueError, TypeError):
         # SDK 的解析异常可能携带响应原文，不能把它交给界面或任务日志。
         raise ValueError("模型请求或响应格式异常，请检查服务的对话接口配置") from None
@@ -119,15 +116,17 @@ async def _checked(request: Awaitable[ChatCompletion], *, tools: bool = False) -
 
 async def request_chat(config: api.APIConfig, messages: list[dict], token: CancelToken,
                        tools: list[dict] | None) -> ChatCompletion:
-    return await _checked(_send_chat(config, messages, token, tools), tools=bool(tools))
+    return await _checked(_send(config, messages, token, tools=tools), tools=bool(tools))
 
 
-def complete(config: api.APIConfig, messages: tuple[Message, ...], token: CancelToken) -> Reply:
+def complete(config: api.APIConfig, messages: tuple[Message, ...], token: CancelToken, *,
+             progress: Callable[[str], None] | None = None) -> Reply:
     """只发预览所用的消息，服务密钥和地址不进入作品。"""
     if not messages or not messages[-1].content.strip():
         raise ValueError("提示词不能为空")
     token.raise_if_cancelled()
-    response = asyncio.run(_checked(_send(config, messages, token)))
+    payload = [{"role": m.role, "content": m.content} for m in messages]
+    response = asyncio.run(_checked(_send(config, payload, token, progress)))
     token.raise_if_cancelled()
     choices = getattr(response, "choices", None)
     first = choices[0] if isinstance(choices, list) and choices else None

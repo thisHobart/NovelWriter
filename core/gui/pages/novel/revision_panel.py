@@ -162,13 +162,25 @@ class _History(QScrollArea):
             item, cursor, offset = anchor
             bar.setValue(item.y() + item.cursorRect(cursor).top() + offset)
 
+    def resize_tail(self, label: QLabel) -> None:
+        """进度只改变末行高度，避免重复排版整段会话或打断向上阅读。"""
+        bar = self.verticalScrollBar()
+        bottom = bar.value() == bar.maximum()
+        width = self.viewport().width()
+        margins = self.messages.contentsMargins()
+        label.setFixedHeight(label.heightForWidth(max(1, width - margins.left() - margins.right())))
+        self.messages.invalidate()
+        self.widget().resize(width, self.messages.sizeHint().height())
+        self.messages.activate()
+        if bottom:
+            bar.setValue(bar.maximum())
+
 
 class RevisionPanel(QWidget):
     changed = Signal()
     quote_requested = Signal()
     send_requested = Signal()
     preview_requested = Signal()
-    trace_requested = Signal()
     access_decided = Signal(object, str)
 
     def __init__(self) -> None:
@@ -179,8 +191,10 @@ class RevisionPanel(QWidget):
         self.setAttribute(Qt.WA_StyledBackground)
         self._busy = False
         self.access_request: AccessRequest | None = None
-        self._pending_index: int | None = None
-        self._pending_turn_index: int | None = None
+        self._pending_turn: DiscussionTurn | None = None
+        self._lookups: list[str] = []
+        # 提示跟随对应回复，只在本次打开作品期间显示。
+        self._feedback: dict[int, tuple[str, str]] = {}
         self.sessions = [Conversation()]
         self.session = self.sessions[0]
         layout = QVBoxLayout(self)
@@ -211,9 +225,10 @@ class RevisionPanel(QWidget):
         self.scroll = _History()
         self.messages = self.scroll.messages
         layout.addWidget(self.scroll, 1)
-        self.progress = _label("", "Secondary")
+        self.progress = _label("", "NovelProgress")
+        self.progress.setParent(self.scroll.widget())
+        self.progress.setAccessibleName("本轮讨论进度")
         self.progress.hide()
-        layout.addWidget(self.progress)
 
         self.scope = _label("", "NovelQuote")
         layout.addWidget(self.scope)
@@ -227,6 +242,9 @@ class RevisionPanel(QWidget):
         actions.addStretch()
         actions.addWidget(self.remove)
         layout.addLayout(actions)
+        self.issue = _label("", "FormError")
+        self.issue.hide()
+        layout.addWidget(self.issue)
         self.input = QPlainTextEdit()
         self.input.setObjectName("NovelChatInput")
         self.input.setAccessibleName("讨论内容")
@@ -256,10 +274,6 @@ class RevisionPanel(QWidget):
         self.preview = secondary_button("查看提示词")
         self.preview.clicked.connect(self.preview_requested)
         row.addWidget(self.preview)
-        self.trace_button = secondary_button("请求记录")
-        self.trace_button.clicked.connect(self.trace_requested)
-        self.trace_button.hide()
-        row.addWidget(self.trace_button)
         row.addStretch()
         row.addWidget(self.cancel_access)
         self.send = primary_button("发送")
@@ -269,7 +283,10 @@ class RevisionPanel(QWidget):
         self.set_sessions(self.sessions)
 
     def set_sessions(self, sessions: list[Conversation]) -> None:
-        self._pending_index = self._pending_turn_index = None
+        self._pending_turn = None
+        self._feedback.clear()
+        self._lookups.clear()
+        self.set_progress("")
         self.access_request = None
         self.sessions = sessions
         self.session = sessions[0]
@@ -280,20 +297,39 @@ class RevisionPanel(QWidget):
         self.target.setText(f"当前讨论 · {target}")
 
     def set_progress(self, text: str) -> None:
-        self.progress.setText(text)
-        self.progress.setVisible(bool(text))
+        summary = self._lookup_summary()
+        self.progress.setText(f"{summary}\n{text}" if text and summary else text)
+        if not text:
+            self.progress.hide()
+        elif not self.progress.isHidden():
+            self.scroll.resize_tail(self.progress)
+
+    def lookup_finished(self, outcome: str) -> None:
+        if self._pending_turn is not None:
+            self._lookups.append(outcome)
+            self.set_progress("已收到查阅结果，继续思考…")
+
+    def _lookup_summary(self) -> str:
+        # 查阅通常快于一次重绘。保留最近的结果，避免后一个动作抹掉前一个。
+        recent = self._lookups[-3:]
+        if len(self._lookups) > len(recent):
+            recent.insert(0, f"最近 3 条查阅结果（共 {len(self._lookups)} 条）")
+        return "\n".join(recent)
 
     @property
     def pending_reply(self) -> Message | None:
-        index = self._pending_index
-        return self.session.messages[index] if index is not None else None
+        if self._pending_turn is not None:
+            index = self._pending_turn.message_index + 1
+            if index < len(self.session.messages):
+                return self.session.messages[index]
+        return None
 
     def _new(self) -> None:
         if self._busy:
             return
         if self.session.messages or self.session.draft or self.session.quote:
             self.sessions.insert(0, Conversation())
-            self.set_sessions(self.sessions)
+            self._select(0)
             self.changed.emit()
         self.input.setFocus()
 
@@ -305,6 +341,7 @@ class RevisionPanel(QWidget):
             self._render()
 
     def _draft_changed(self) -> None:
+        self.issue.hide()
         self.session.draft = self.input.toPlainText()
         self._buttons()
         self.changed.emit()
@@ -317,14 +354,14 @@ class RevisionPanel(QWidget):
         self.input.setFocus()
 
     def _show_quote(self) -> None:
-        quote = self.session.quote
+        quote = self.session.quote if self._pending_turn is None else ""
         excerpt = " ".join(quote.split())
         self.scope.setText(excerpt[:54] + ("…" if len(excerpt) > 54 else ""))
         self.scope.setVisible(bool(quote))
         self.remove.setVisible(bool(quote))
 
     def accept_reply(self, question: str, answer: str, turn: DiscussionTurn) -> None:
-        if self._pending_index is not None:
+        if self._pending_turn is not None:
             self.finish_pending(answer, turn)
             return
         if not self.session.messages:
@@ -334,26 +371,34 @@ class RevisionPanel(QWidget):
         self._render()
         self.changed.emit()
 
-    def begin_pending(self, question: str, turn: DiscussionTurn) -> None:
-        if not self.session.messages:
-            self.session.title = question.strip().splitlines()[0][:24]
-        self.session.turns.append(turn)
-        self.session.messages.extend([Message("user", question), Message("assistant", "")])
-        self.session.draft = self.session.quote = ""
-        self.session.quote_source = None
-        self._pending_index = len(self.session.messages) - 1
-        self._pending_turn_index = len(self.session.turns) - 1
-        self.session.messages[-1] = Message("assistant", "AI 正在思考中…")
+    def begin_pending(self, turn: DiscussionTurn) -> None:
+        # 问题先显示在会话里。收到答复前保存作品，仍可从草稿和引用恢复。
+        self._pending_turn = turn
+        self._lookups.clear()
+        self.set_progress("正在思考…")
         self._render()
-        self.changed.emit()
+
+    def _store_reply(self, answer: str, turn: DiscussionTurn) -> None:
+        session = self.session
+        if self.pending_reply is None:
+            if not session.messages:
+                session.title = session.draft.strip().splitlines()[0][:24]
+            session.turns.append(turn)
+            session.messages.extend([Message("user", session.draft), Message("assistant", answer)])
+            session.draft = session.quote = ""
+            session.quote_source = None
+        else:
+            session.messages[turn.message_index + 1] = Message("assistant", answer)
+            session.turns[-1] = turn
+        self._pending_turn = turn
 
     def offer_access(self, request: AccessRequest, turn: DiscussionTurn) -> None:
         # 保存作品时只保留有据可查的答复。授权按钮和发送时的快照只在本次打开期间有效。
-        if self._pending_index is None or self._pending_turn_index is None:
+        if self._pending_turn is None:
             return
         self.access_request = request
-        self.session.messages[self._pending_index] = Message("assistant", request.limited_answer)
-        self.session.turns[self._pending_turn_index] = turn
+        self._store_reply(request.limited_answer, turn)
+        self.set_progress("等待你决定是否允许本轮查阅")
         self._render()
         self.changed.emit()
 
@@ -361,16 +406,16 @@ class RevisionPanel(QWidget):
         self.access_request = None
         self._render()
 
-    def finish_pending(self, answer: str, turn: DiscussionTurn | None = None) -> None:
-        index = self._pending_index
-        if index is None or index >= len(self.session.messages):
+    def finish_pending(self, answer: str, turn: DiscussionTurn | None = None,
+                       *, status: str = "回复完成") -> None:
+        if self._pending_turn is None:
             return
-        self.session.messages[index] = Message("assistant", answer)
-        if turn is not None and self._pending_turn_index is not None:
-            self.session.turns[self._pending_turn_index] = turn
+        self._store_reply(answer, turn or self._pending_turn)
+        self._feedback[id(self.pending_reply)] = (status, self._lookup_summary())
         self.access_request = None
-        self._pending_index = None
-        self._pending_turn_index = None
+        self._pending_turn = None
+        self._lookups.clear()
+        self.set_progress("")
         self._render()
         self.changed.emit()
 
@@ -385,16 +430,17 @@ class RevisionPanel(QWidget):
 
     def _buttons(self) -> None:
         has_question = bool(self.session.draft.strip())
-        self.send.setEnabled(has_question and not self._busy)
+        self.send.setEnabled(has_question and not self._busy and self._pending_turn is None)
 
     def _render(self) -> None:
+        self.issue.hide()
         waiting = self.access_request is not None
         self.access_options.setVisible(waiting)
         self.cancel_access.setVisible(waiting)
         for widget in (self.input, self.quote_button, self.preview, self.send):
             widget.setVisible(not waiting)
         with QSignalBlocker(self.input):
-            self.input.setPlainText(self.session.draft)
+            self.input.setPlainText(self.session.draft if self._pending_turn is None else "")
         with QSignalBlocker(self.history):
             self.history.clear()
             for i, session in enumerate(self.sessions):
@@ -406,20 +452,30 @@ class RevisionPanel(QWidget):
         while self.messages.count():
             old = self.messages.takeAt(0).widget()
             old.hide()
-            old.deleteLater()
-        if not self.session.messages:
-            self.messages.addWidget(_label("直接提问，或在中间选中文字后引用。", "Secondary"))
+            if old is not self.progress:
+                old.deleteLater()
         by_index = {turn.message_index: turn for turn in self.session.turns}
-        for index, msg in enumerate(self.session.messages):
+        messages = self.session.messages
+        if self._pending_turn is not None and self.pending_reply is None:
+            by_index[self._pending_turn.message_index] = self._pending_turn
+            messages = [*messages, Message("user", self.session.draft)]
+        if not messages:
+            self.messages.addWidget(_label("直接提问，或在中间选中文字后引用。", "Secondary"))
+        for index, msg in enumerate(messages):
             user = msg.role == "user"
             turn = by_index.get(index)
             name = "你" if user else "AI"
+            status, summary = self._feedback.get(id(msg), ("", ""))
+            if status:
+                name += " · " + status
             if turn:
                 name += " · " + DiscussionSource(turn.stage, turn.chapter).label
             author = _label(name, "Secondary")
             if user:
                 author.setAlignment(Qt.AlignRight)
             self.messages.addWidget(author)
+            if summary:
+                self.messages.addWidget(_label(summary, "NovelLookup"))
             if turn and turn.quote:
                 self.messages.addWidget(_Message(turn.quote, "NovelQuote"))
             # 回填原文单独按纯文本显示，其前后的解释仍按 Markdown 排版。
@@ -434,7 +490,7 @@ class RevisionPanel(QWidget):
                     self.messages.addWidget(_Message(after))
             else:
                 self.messages.addWidget(_Message(msg.content, "NovelUserMessage" if user else "NovelReply"))
-            if index == self._pending_index and self.access_request:
+            if msg is self.pending_reply and self.access_request:
                 request = self.access_request
                 self.messages.addWidget(_label("建议补充查阅", "CardTitle"))
                 self.messages.addWidget(_Message(f"{request.materials}\n{request.reason}", "NovelQuote"))
@@ -454,6 +510,11 @@ class RevisionPanel(QWidget):
                     row.addWidget(sources)
                 row.addStretch()
                 self.messages.addWidget(actions)
+        if self._pending_turn is not None:
+            if self.pending_reply is None:
+                self.messages.addWidget(_label("AI", "Secondary"))
+            self.messages.addWidget(self.progress)
+            self.progress.show()
         self.scroll.reflow(latest=True)
         QTimer.singleShot(0, self, lambda: self.scroll.reflow(latest=True))
         self._buttons()

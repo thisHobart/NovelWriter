@@ -11,11 +11,21 @@ from openai import AsyncOpenAI as AsyncOpenAI
 from openai import OpenAI as OpenAI
 
 DEFAULT_API_MODEL = "hosted-llm"
+PROTOCOL_RESPONSES = "responses"
+PROTOCOL_CHAT = "chat"
+PROTOCOL_LABELS = {PROTOCOL_RESPONSES: "Responses API", PROTOCOL_CHAT: "Chat Completions"}
+DEFAULT_PROTOCOL = PROTOCOL_RESPONSES
 PROVIDER_LABELS = {
     "hosted-llm": "第三方 API",
     "deepseek": "DeepSeek 官方",
     "qwen": "千问官方",
 }
+
+
+def checked_protocol(value: object) -> str:
+    if not isinstance(value, str) or value not in PROTOCOL_LABELS:
+        raise ValueError("请选择 Responses API 或 Chat Completions 接口协议")
+    return value
 
 
 def environment_file() -> Path:
@@ -31,6 +41,10 @@ class APIConfig:
     base_url: str
     model: str
     api_key: str = field(repr=False)
+    protocol: str = DEFAULT_PROTOCOL
+
+    def __post_init__(self) -> None:
+        checked_protocol(self.protocol)
 
 
 def _validate_url(value: str, variable: str) -> str:
@@ -92,7 +106,7 @@ def get_config(provider: str, overrides: dict[str, str] | None = None) -> APICon
         key = _env("DASHSCOPE_API_KEY")
         if not key:
             raise ValueError("缺少 DASHSCOPE_API_KEY")
-    return APIConfig(provider, url, model, key)
+    return APIConfig(provider, url, model, key, environment["protocol"])
 
 
 def configuration_status(provider: str) -> tuple[bool, str]:
