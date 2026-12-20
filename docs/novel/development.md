@@ -198,6 +198,12 @@ main()
 
 下一项对照只改变查阅提示，检验依据齐全且无冲突时及时作答，保留有歧义时的核实。相同配置交替运行，核对来源、错误、输入峰值及整轮总量。若新增事实或来源错误，或总量未下降，保留原方案。
 
+##### P0 查阅停止提示实测结果
+
+完成 18 对真实模型对照，详见 [归档](../../artifacts/novel-context/p0-lookup)。原版累计 547,721 Token，P0 累计 482,799 Token，下降 11.85%。工具调用从 148 次降到 108 次。18 对都有最终回答，关键证据均保留。局部题和关闭查阅题的用量基本不变，长章题的方向不稳定，收益主要来自跨章查阅题。
+
+实验先使用 gpt-6.2-sol，服务恢复后使用 grok-4.6。按同一能力等级汇总。中途并发请求触发过 HTTP 429 和 HTTP 503，随后改为单进程并间隔调用。失败请求未计入 Token 汇总。该结果支持继续保留 P0 作为实验方案，正式接入前还需在产品路径做一次回归。
+
 ```powershell
 .\venv\Scripts\python.exe -m tools.novel_context_eval.run --live --case local --case local-long --case no-access --case exception --case exception-long --case revision --case relationship --case chain --case chain-paged --repeat 2 --output .\quality_runs\novel-context\lookup-new
 ```
