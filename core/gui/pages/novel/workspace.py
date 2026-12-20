@@ -22,7 +22,12 @@ from PySide6.QtWidgets import (
 from core.common import api_providers as api
 from core.common.cancellation import CancelToken
 from core.generation import discussion, text_model
-from core.generation.discussion_context import DiscussionContext, DiscussionSnapshot, build_context
+from core.generation.discussion_context import (
+    DEFAULT_DISCUSSION_CONTEXT_TOKENS,
+    DiscussionContext,
+    DiscussionSnapshot,
+    build_context,
+)
 from core.generation.novel import (
     MATERIALS,
     STAGES,
@@ -475,6 +480,8 @@ class NovelWorkspace(QWidget):
             detail += " · " + api.get_config(self.selected_model()).model
         except (OSError, ValueError):
             detail += " · 配置不完整"
+        tokens = DEFAULT_DISCUSSION_CONTEXT_TOKENS
+        detail += f" · 默认上下文 {tokens // 1000}K（{tokens:,} Token）"
         self._show_discussion_prompt("讨论 · 提示词", detail, discussion.preview_text(context))
 
     def _show_discussion_prompt(self, title: str, detail: str, text: str) -> None:

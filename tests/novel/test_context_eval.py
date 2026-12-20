@@ -56,6 +56,23 @@ def test_pressure_is_per_attempt_and_includes_tools():
     assert run.pressure(90, 120, None)["actual_band"] is None
 
 
+def test_run_case_default_budget_allows_override_and_explicit_none(monkeypatch):
+    monkeypatch.setattr(run, "estimate", lambda *_: 256_000)
+    assert run.run_case("history-short")["requests"][0]["estimated_band"] == "near"
+    assert run.run_case("history-short", budget=12_000)["requests"][0]["estimated_band"] == "over"
+    assert run.run_case("history-short", budget=None)["requests"][0]["estimated_band"] is None
+
+
+@pytest.mark.parametrize(("args", "budget"), [([], 256_000), (["--input-budget", "12000"], 12_000)])
+def test_run_cli_records_effective_budget(tmp_path, monkeypatch, args, budget):
+    output = tmp_path / "run"
+    monkeypatch.setattr(sys, "argv", ["run", "--case", "chain", "--output", str(output), *args])
+    run.main()
+
+    record = json.loads((output / "chain-1.json").read_text(encoding="utf-8"))
+    assert record["run"]["input_budget"] == budget
+
+
 def test_answer_cannot_supply_its_own_evidence(monkeypatch):
     from types import SimpleNamespace
 

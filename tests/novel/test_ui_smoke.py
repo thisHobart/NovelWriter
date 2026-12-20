@@ -272,6 +272,8 @@ def test_discussion_preview_without_a_question(workspace, server):
     assert panel.preview.isEnabled() and not panel.send.isEnabled()
     text, info = preview(panel.preview)
     assert RULES in text and "当前上下文" in info and "【作者的问题】" not in text
+    assert "默认上下文 256K（256,000 Token）" in info
+    assert "256,000 Token" not in text
     assert "作品材料目录" in text and "作品查阅工具已关闭" in text
     panel.allow_tools.click()
     assert '"name": "read_passage"' in preview(panel.preview)[0]
@@ -306,6 +308,7 @@ def test_multiturn_chat_quote_never_edits_the_book(workspace, server, tmp_path, 
     panel.send.click()
     wait(w)
     assert len(server) == 1 and before.startswith(display_messages(w.book.last_discussion.messages))
+    assert all("256,000 Token" not in message["content"] for message in server[0]["messages"])
     assert ("tools" in server[0]) == allow_tools
     assert "他没上船。\n雨停了。" in server[0]["messages"][-1]["content"]
     assert "留下这行" in str(server) and "最后一班" in str(server) and "未保存" in str(server)

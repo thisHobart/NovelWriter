@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from statistics import mean
 
+from core.generation.discussion_context import DEFAULT_DISCUSSION_CONTEXT_TOKENS
 from tools.novel_context_eval.run import pressure
 
 SCHEMES = ("v0", "scaled", "anchored")
@@ -97,7 +98,8 @@ def _load_requests(directories):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directories", nargs="+", type=Path)
-    parser.add_argument("--budget", type=int, required=True)
+    parser.add_argument("--budget", type=int, default=DEFAULT_DISCUSSION_CONTEXT_TOKENS,
+                        help="Diagnostic reference (default: %(default)s)")
     args = parser.parse_args()
     if args.budget < 1:
         parser.error("Use a positive budget")

@@ -72,6 +72,17 @@ def test_cli_compares_multiple_directories_and_resets_anchors(tmp_path, monkeypa
     assert summaries["anchored"]["mae"] == 42.5
 
 
+def test_cli_uses_256k_budget_when_omitted(tmp_path, monkeypatch, capsys):
+    directory = _record(tmp_path / "record", _row(256_000, 256_001))
+    monkeypatch.setattr(sys, "argv", ["capacity", str(directory)])
+    main()
+
+    summaries = json.loads(capsys.readouterr().out)
+    assert summaries["v0"]["missed_over"] == 1
+    assert summaries["v0"]["over_as_below"] == 0
+    assert summaries["scaled"]["correct_band"] == 1
+
+
 @pytest.mark.parametrize(("options", "error"), [
     ({"live": False}, "Expected a live record"),
     ({"model": "other"}, "Mixed providers or models"),

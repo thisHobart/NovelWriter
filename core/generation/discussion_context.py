@@ -18,6 +18,9 @@ from core.generation.novel import (
 )
 from core.generation.writing import CHAPTER_HEADING, chapter_plan_ranges
 
+# 本地假定的上下文窗口，由输入和输出共享。
+DEFAULT_DISCUSSION_CONTEXT_TOKENS = 256_000
+
 RULES = (
     "你是作者的中文小说讨论伙伴。作品参数是创作意图，世界设定是规则与例外，人物设计是人物资料，"
     "故事结构和场景规划是预期，正文是实际写出的内容。可以质疑任何一项，包括世界规则本身。"

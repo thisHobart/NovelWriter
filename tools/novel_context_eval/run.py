@@ -11,7 +11,7 @@ from time import perf_counter
 from core.common import api_providers as api
 from core.common.cancellation import CancelToken
 from core.generation import discussion, text_model
-from core.generation.discussion_context import build_context
+from core.generation.discussion_context import DEFAULT_DISCUSSION_CONTEXT_TOKENS, build_context
 from core.generation.discussion_tools import tool_specs
 from tools.novel_context_eval.cases import CASES, prepare
 from tools.novel_context_eval.history import compact_history
@@ -62,7 +62,7 @@ def requests(trace, budget):
     return rows
 
 
-def run_case(name, budget=None, config=None, *, variant=None):
+def run_case(name, budget=DEFAULT_DISCUSSION_CONTEXT_TOKENS, config=None, *, variant=None):
     case = CASES[name]
     snapshot, session = prepare(case)
     fixture = digest([asdict(snapshot), asdict(session), case.tools])
@@ -118,7 +118,8 @@ def main():
     parser.add_argument("--live", action="store_true", help="Call the configured model (may incur charges)")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--output", type=Path, help="New directory. Existing paths are never overwritten")
-    parser.add_argument("--input-budget", type=int, help="Diagnostic bands only. Does not limit requests")
+    parser.add_argument("--input-budget", type=int, default=DEFAULT_DISCUSSION_CONTEXT_TOKENS,
+                        help="Diagnostic bands only (default: %(default)s)")
     parser.add_argument("--compare-history", action="store_true", help="Compare full and extracted history")
     args = parser.parse_args()
     if args.live and not (args.case and args.output):
