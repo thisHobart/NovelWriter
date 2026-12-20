@@ -156,6 +156,7 @@ def run_case(name: str, config: api.APIConfig):
     plan_reply = text_model.complete(config, planner_messages(snapshot, session), CancelToken())
     plan = parse_plan(plan_reply.text)
     selected = read_selections(snapshot, plan)
+    # AI 直接生成流程固定开启查阅工具，不读取右侧讨论区的开关状态。
     context = append_selected(build_context(snapshot, session, allow_tools=True), selected)
     started = perf_counter()
     result = discussion.discuss(config, context, CancelToken())
@@ -185,7 +186,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     run = {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain")),
            "started": datetime.now(timezone.utc).isoformat(), "cases": args.case,
-           "planner": "directory-and-paragraph-index"}
+           "planner": "directory-and-paragraph-index", "tool_policy": "always_on"}
     print(run, flush=True)
     for name in args.case:
         record = {"run": run, **run_case(name, config)}
