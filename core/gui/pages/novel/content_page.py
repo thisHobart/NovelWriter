@@ -15,7 +15,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QMenu,
-    QSpinBox,
+    QComboBox,
+    QSizePolicy,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
     QStackedWidget,
     QTextEdit,
     QVBoxLayout,
@@ -24,7 +28,7 @@ from PySide6.QtWidgets import (
 
 from core.generation.novel import Message
 from core.generation.writing import display_messages
-from core.gui import theme
+from core.gui import icons, theme
 from core.gui.widgets import body_label, secondary_button
 
 
@@ -115,6 +119,111 @@ class _MaterialEditor(QPlainTextEdit):
             super().insertFromMimeData(source)
 
 
+class _ChapterSelector(QComboBox):
+    """为窄窗口省略长标题，并在所有平台显示下拉箭头。"""
+
+    def paintEvent(self, event) -> None:
+        painter = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        painter.drawComplexControl(QStyle.CC_ComboBox, option)
+        area = self.rect().adjusted(10, 0, -26, 0)
+        text = self.fontMetrics().elidedText(self.currentText(), Qt.ElideRight, area.width())
+        painter.setPen(self.palette().text().color())
+        painter.drawText(area, Qt.AlignVCenter | Qt.AlignLeft, text)
+        arrow = icons.pixmap("chevron", theme.INK_600, 14)
+        painter.drawPixmap(self.width() - 21, (self.height() - 14) // 2, arrow)
+
+
+class ChapterNavigation(QWidget):
+    valueChanged = Signal(int)
+    create_requested = Signal(int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._number = 1
+        self.catalog = []
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        self.directory = secondary_button("章节目录", "list")
+        self.directory.clicked.connect(self.show_directory)
+        row.addWidget(self.directory)
+        group = QHBoxLayout()
+        group.setSpacing(0)
+        self.previous = secondary_button("", "previous")
+        self.next = secondary_button("", "next")
+        self.selector = _ChapterSelector()
+        self.selector.setObjectName("NovelChapter")
+        self.selector.setAccessibleName("当前章节")
+        self.selector.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.selector.setMinimumWidth(92)
+        self.selector.setMaximumWidth(200)
+        self.selector.activated.connect(self._select)
+        for button, name, label in ((self.previous, "ChapterPrevious", "上一章"),
+                                    (self.next, "ChapterNext", "下一章")):
+            button.setObjectName(name)
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+            button.setFixedWidth(theme.CONTROL_HEIGHT + 2)
+        self.previous.clicked.connect(lambda: self._select(self.selector.currentIndex() - 1))
+        self.next.clicked.connect(lambda: self._select(self.selector.currentIndex() + 1))
+        group.addWidget(self.previous)
+        group.addWidget(self.selector, 1)
+        group.addWidget(self.next)
+        row.addLayout(group, 1)
+        self.total = QLabel()
+        self.total.setObjectName("Secondary")
+        row.addWidget(self.total)
+        row.addStretch()
+        self.create = secondary_button("新建章节", "plus")
+        self.create.clicked.connect(lambda: self.create_requested.emit(self.catalog[-1][0] + 1))
+        row.addWidget(self.create)
+        self.set_catalog([(1, "", False)])
+
+    def value(self) -> int:
+        return self._number
+
+    def setValue(self, number: int) -> None:
+        if number > 0 and number != self._number:
+            self._number = number
+            self.valueChanged.emit(number)
+
+    def _select(self, index: int) -> None:
+        if 0 <= index < len(self.catalog):
+            self.setValue(self.catalog[index][0])
+
+    def set_catalog(self, entries: list[tuple[int, str, bool]]) -> None:
+        # 正文编辑也会刷新目录，只有条目变化时才重建下拉选项。
+        normalized = sorted({number: (title.strip(), has_body) for number, title, has_body in entries}.items())
+        if normalized != self.catalog:
+            self.catalog = normalized
+            self.selector.clear()
+            for number, (title, _) in self.catalog:
+                self.selector.addItem(f"第 {number} 章  {title}".rstrip(), number)
+            self.total.setText(f"共 {len(self.catalog)} 章")
+        index = self.selector.findData(self._number)
+        self.selector.setCurrentIndex(index)
+        self.selector.setToolTip(self.selector.currentText())
+        self.previous.setEnabled(index > 0)
+        self.next.setEnabled(0 <= index < len(self.catalog) - 1)
+
+    def show_directory(self) -> None:
+        menu = self._chapter_menu()
+        menu.exec(self.directory.mapToGlobal(self.directory.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def _chapter_menu(self) -> QMenu:
+        menu = QMenu(self)
+        for index, (number, (_, has_body)) in enumerate(self.catalog):
+            label = self.selector.itemText(index).replace("&", "&&")
+            action = menu.addAction(label + ("  ✓" if has_body else ""))
+            action.setCheckable(True)
+            action.setChecked(number == self.value())
+            action.triggered.connect(lambda _checked=False, value=number: self.setValue(value))
+        return menu
+
+
 class ContentPage(QWidget):
     material_changed = Signal(str, str)
 
@@ -124,27 +233,10 @@ class ContentPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
-        self.chapter = QSpinBox() if stage == "chapters" else None
+        self.chapter = ChapterNavigation() if stage == "chapters" else None
         if self.chapter is not None:
-            line = QHBoxLayout()
-            self.chapter.setRange(1, 2_147_483_647)
-            self.chapter.setKeyboardTracking(False)
-            self.chapter.setPrefix("第 ")
-            self.chapter.setSuffix(" 章")
-            self.chapter.setAccessibleName("正文章号")
-            self.chapter.setObjectName("NovelChapter")
-            self.chapter.setFixedWidth(180)
-            self.chapter.setMinimumHeight(46)
-            line.addWidget(self.chapter)
-            self.chapter_total = QLabel("共 1 章")
-            self.chapter_total.setObjectName("Secondary")
-            line.addWidget(self.chapter_total)
-            self.chapter_list_button = secondary_button("章节列表")
-            self.chapter_list_button.setObjectName("NovelChapterList")
-            self.chapter_list_button.clicked.connect(self.show_chapter_list)
-            line.addWidget(self.chapter_list_button)
-            line.addStretch()
-            layout.addLayout(line)
+            layout.setContentsMargins(24, 14, 24, 20)
+            layout.addWidget(self.chapter)
             self.editor = QPlainTextEdit()
             self.editor.setObjectName("NovelProse")
             self.editor.setAccessibleName(title)
@@ -181,37 +273,6 @@ class ContentPage(QWidget):
         self.edit_button.toggled.connect(self._switch_view)
         self.source.textChanged.connect(self._source_changed)
         self._preview_stale = False
-
-    def set_chapter_catalog(self, entries: list[tuple[int, str, bool]]) -> None:
-        """更新章节列表。条目为章节号、标题和是否已有正文。"""
-        normalized = sorted({int(number): (title.strip(), bool(has_body))
-                             for number, title, has_body in entries if int(number) > 0}.items())
-        if self.chapter is None:
-            return
-        self._chapter_catalog = normalized
-        self.chapter_total.setText(f"共 {len(normalized)} 章")
-
-    def show_chapter_list(self) -> None:
-        if self.chapter is None:
-            return
-        menu = self._chapter_menu()
-        menu.exec(self.chapter_list_button.mapToGlobal(self.chapter_list_button.rect().bottomLeft()))
-
-    def _chapter_menu(self) -> QMenu:
-        menu = QMenu(self)
-        for number, (title, has_body) in self._chapter_catalog:
-            label = f"第 {number} 章"
-            if title:
-                label += f"  {title}"
-            if has_body:
-                label += "  ✓"
-            action = menu.addAction(label)
-            action.setCheckable(True)
-            action.setChecked(number == self.chapter.value())
-            action.triggered.connect(lambda _checked=False, value=number: self.chapter.setValue(value))
-        if not menu.actions():
-            menu.addAction("暂无章节").setEnabled(False)
-        return menu
 
     def load_material(self, text: str) -> None:
         """只在载入作品或接收新稿时重置编辑器和撤销记录。"""

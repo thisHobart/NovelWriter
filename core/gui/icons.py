@@ -29,6 +29,9 @@ _TEMPLATES = {
             'stroke-width="1.4" fill="none"/>'
             '<path d="M5.8 7V5.4a2.2 2.2 0 0 1 4.4 0V7" stroke="{c}" stroke-width="1.4" '
             'stroke-linecap="round" fill="none"/>',
+    "list": '<path d="M2 4h1M2 8h1M2 12h1M6 4h8M6 8h8M6 12h8" stroke="{c}" stroke-width="1.4" stroke-linecap="round"/>',
+    "previous": '<path d="M10 3L5 8l5 5" stroke="{c}" stroke-width="1.5" fill="none"/>',
+    "next": '<path d="M6 3l5 5-5 5" stroke="{c}" stroke-width="1.5" fill="none"/>',
     "chevron": '<path d="M4 6.5L8 10.5L12 6.5" stroke="{c}" stroke-width="1.5" '
                'stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
     "folder": '<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.4l1.3 1.6h5.3A1.5 1.5 0 0 1 14 6.1v5.4'

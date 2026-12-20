@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict
@@ -145,6 +146,7 @@ class NovelWorkspace(QWidget):
             self.pages[stage].material_changed.connect(self._material_changed)
         self.chapter_page.editor.textChanged.connect(self._chapter_changed)
         self.chapter_page.chapter.valueChanged.connect(self._show_chapter)
+        self.chapter_page.chapter.create_requested.connect(self._create_chapter)
         self.revision_panel.changed.connect(self._changed)
         self.revision_panel.history.currentIndexChanged.connect(self._schedule_capacity)
         self.revision_panel.allow_tools.toggled.connect(self._schedule_capacity)
@@ -196,6 +198,12 @@ class NovelWorkspace(QWidget):
             self.rail.set_work_title(self.book.parameters["novel_title"])
             self._changed()
 
+    def _create_chapter(self, number: int) -> None:
+        self.book.chapters.setdefault(number, "")
+        self.chapter_page.chapter.setValue(number)
+        self.chapter_page.editor.setFocus()
+        self._changed()
+
     def _chapter_changed(self) -> None:
         number = self.chapter_page.chapter.value()
         text = self.chapter_page.editor.toPlainText()
@@ -231,11 +239,20 @@ class NovelWorkspace(QWidget):
 
     def _refresh_chapter_catalog(self) -> None:
         planned = self._chapter_titles(self.book.texts.get("scenes", ""))
-        written = self._chapter_titles("\n".join(self.book.chapters.values()))
-        numbers = set(planned) | set(self.book.chapters) | {self.chapter_page.chapter.value()}
-        entries = [(number, planned.get(number) or written.get(number) or "", number in self.book.chapters)
-                   for number in sorted(numbers)]
-        self.chapter_page.set_chapter_catalog(entries)
+        # 第一章始终可选，无需向作品写入额外的空章。
+        numbers = set(planned) | set(self.book.chapters) | {1, self.chapter_page.chapter.value()}
+        entries = []
+        for number in sorted(numbers):
+            body = self.book.chapters.get(number, "")
+            title = planned.get(number, "")
+            if not title:
+                title = self._chapter_titles(body).get(number, "")
+            if not title:
+                heading = re.match(r"\s*(?:#+\s*)?第[零〇一二三四五六七八九十百千万两]+章[ \t：:、·-]+([^\r\n]+)", body)
+                if heading:
+                    title = heading[1].strip()
+            entries.append((number, title, bool(body.strip())))
+        self.chapter_page.chapter.set_catalog(entries)
 
     def _has_content(self) -> bool:
         if self.stage in MATERIALS:

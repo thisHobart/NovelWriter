@@ -131,13 +131,31 @@ def test_default_parameters_and_unrestricted_navigation(workspace, server, tmp_p
     assert not server
 
 
-def test_chapter_selector_has_large_up_down_control(workspace):
-    chapter = workspace.chapter_page.chapter
-    assert chapter.minimumHeight() >= 46
-    assert chapter.width() == 180
-    assert chapter.buttonSymbols().name == "UpDownArrows"
-    chapter.setValue(7)
-    assert chapter.value() == 7 and chapter.text() == "第 7 章"
+def test_chapter_navigation_and_creation(workspace):
+    w = workspace
+    w._navigate("chapters")
+    nav = w.chapter_page.chapter
+    assert not nav.previous.isEnabled() and not nav.next.isEnabled()
+    nav.create.click()
+    assert nav.value() == 2 and w.dirty
+    nav.previous.click()
+    assert nav.value() == 1 and nav.total.text() == "共 2 章"
+    w.chapter_page.editor.setPlainText("第一章 没人开门\n第一章草稿")
+    assert nav.selector.currentText() == "第 1 章  没人开门"
+    nav.next.click()
+    assert nav.value() == 2 and not w.chapter_page.editor.toPlainText()
+    w.chapter_page.editor.setPlainText("第二章草稿")
+    nav.previous.click()
+    assert w.chapter_page.editor.toPlainText() == "第一章 没人开门\n第一章草稿"
+    w._set_material("scenes", "# 第 5 章  渡口")
+    nav.create.click()
+    assert nav.value() == 6 and not nav.next.isEnabled()
+    nav.previous.click()
+    assert nav.selector.currentText() == "第 5 章  渡口"
+    nav.previous.click()
+    assert nav.value() == 2 and w.chapter_page.editor.toPlainText() == "第二章草稿"
+    nav.selector.activated.emit(0)
+    assert nav.value() == 1 and not nav.previous.isEnabled()
 
 
 def test_chapter_catalog_shows_total_titles_and_switches(workspace):
@@ -146,11 +164,11 @@ def test_chapter_catalog_shows_total_titles_and_switches(workspace):
     w.book.chapters[2] = "已经写好的正文"
     w._refresh_chapter_catalog()
     page = w.chapter_page
-    assert page.chapter_total.text() == "共 3 章"
-    assert [(number, title, body) for number, (title, body) in page._chapter_catalog] == [
+    assert page.chapter.total.text() == "共 3 章"
+    assert [(number, title, body) for number, (title, body) in page.chapter.catalog] == [
         (1, "雾中的渡口", False), (2, "", True), (3, "最后的船票", False),
     ]
-    menu = page._chapter_menu()
+    menu = page.chapter._chapter_menu()
     assert [action.text() for action in menu.actions()] == [
         "第 1 章  雾中的渡口", "第 2 章  ✓", "第 3 章  最后的船票",
     ]
