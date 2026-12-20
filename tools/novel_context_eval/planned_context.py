@@ -159,7 +159,8 @@ def run_case(name: str, config: api.APIConfig):
     # AI 直接生成流程固定开启查阅工具，不读取右侧讨论区的开关状态。
     context = append_selected(build_context(snapshot, session, allow_tools=True), selected)
     started = perf_counter()
-    result = discussion.discuss(config, context, CancelToken())
+    result = discussion.discuss(config, context, CancelToken(),
+                                policy=discussion.DIRECT_CONTEXT_TOOL_POLICY)
     elapsed = round(perf_counter() - started, 3)
     return {
         "case": name,

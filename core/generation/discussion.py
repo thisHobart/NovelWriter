@@ -31,6 +31,19 @@ TOOL_LABELS = {
 }
 
 
+@dataclass(frozen=True)
+class ToolCallPolicy:
+    """上层流程的工具调用边界。底层工具和结果格式保持共用。"""
+
+    name: str
+    max_rounds: int | None = None
+    max_calls_per_round: int | None = None
+
+
+DISCUSSION_TOOL_POLICY = ToolCallPolicy("discussion")
+DIRECT_CONTEXT_TOOL_POLICY = ToolCallPolicy("direct_context")
+
+
 def _json(data: object, *, indent: int | None = None) -> str:
     return json.dumps(data, ensure_ascii=False, indent=indent)
 
@@ -49,11 +62,12 @@ def _tool_message(call: ToolExchange) -> dict:
     return {"role": "tool", "tool_call_id": call.call_id, "content": call.result}
 
 
-def _calls(message: object, previous_ids: set[str], clean: Callable[[str], str]) -> tuple[ToolExchange, ...]:
+def _calls(message: object, previous_ids: set[str], clean: Callable[[str], str],
+           max_calls: int) -> tuple[ToolExchange, ...]:
     raw = getattr(message, "tool_calls", None)
     if raw is None:
         return ()
-    if not isinstance(raw, list) or len(raw) > MAX_CALLS_PER_ROUND:
+    if not isinstance(raw, list) or len(raw) > max_calls:
         raise ValueError("模型返回的工具调用数量或格式异常")
     calls = []
     for tool in raw:
@@ -81,7 +95,10 @@ class DiscussionResult:
 
 
 async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelToken,
-               progress: Callable[[str, float], None]) -> DiscussionResult:
+               progress: Callable[[str, float], None], policy: ToolCallPolicy) -> DiscussionResult:
+    max_rounds = policy.max_rounds if policy.max_rounds is not None else MAX_TOOL_ROUNDS
+    max_calls_per_round = (policy.max_calls_per_round if policy.max_calls_per_round is not None
+                           else MAX_CALLS_PER_ROUND)
     specs = tool_specs() if context.allow_tools else []
     options = api.request_options(config.provider)
     messages = [{"role": m.role, "content": m.content} for m in context.messages]
@@ -104,7 +121,7 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
         return DiscussionResult(trace, tuple(sources), text, notice, error, cancelled)
 
     try:
-        for round_number in range(1, MAX_TOOL_ROUNDS + 2):
+        for round_number in range(1, max_rounds + 2):
             token.raise_if_cancelled()
             progress("正在思考中…", -1)
             attempted += 1
@@ -122,7 +139,7 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
                 text=clean(text) if isinstance(text, str) else "",
             )
             rounds.append(reply)
-            calls = _calls(message, ids, clean)
+            calls = _calls(message, ids, clean, max_calls_per_round)
             estimate = None
             if reply.usage.actual is None and (reply.text or calls):
                 output = reply.text + ("".join(call.name + call.arguments for call in calls))
@@ -149,7 +166,7 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
                         return finish(notice=notice or "未能回填上轮选段，请在请求记录中核对原始回复")
                     return finish(text=rendered)
                 return finish(text=reply.text, notice=notice)
-            if round_number > MAX_TOOL_ROUNDS:
+            if round_number > max_rounds:
                 raise ValueError("已达到作品查阅轮数上限，模型仍未给出文字回复")
 
             completed_calls = list(calls)
@@ -200,10 +217,11 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
 
 
 def discuss(config: api.APIConfig, context: DiscussionContext, token: CancelToken,
-            progress: Callable[[str, float], None] = lambda *_: None) -> DiscussionResult:
+            progress: Callable[[str, float], None] = lambda *_: None,
+            *, policy: ToolCallPolicy = DISCUSSION_TOOL_POLICY) -> DiscussionResult:
     if not context.question.strip():
         raise ValueError("请先输入要讨论的问题")
-    return asyncio.run(_run(config, context, token, progress))
+    return asyncio.run(_run(config, context, token, progress, policy))
 
 
 def preview_text(context: DiscussionContext) -> str:
