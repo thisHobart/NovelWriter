@@ -19,7 +19,7 @@ from core.generation.discussion_context import DiscussionContext, DiscussionSnap
 from core.generation.discussion_tools import run_tool
 from core.generation.novel import MATERIALS, DiscussionSource, Message, Novel, RequestRecord, Usage
 from core.generation.streaming import EventSink, StreamEvent, ignore_event
-from core.generation.writing import WRITER, build_messages
+from core.generation.writing import DIRECT_CONTENT_RULES, WRITER, build_messages
 
 PLANNER_RULES = """你只负责制定首轮查阅计划，不回答作者的问题。
 请返回 JSON，不要使用 Markdown。格式是：
@@ -174,7 +174,7 @@ def direct_generate(saved: Novel, stage: str, chapter: int,
     queries = parse_queries(planned.text)
     selected = staged_retrieval(snapshot, queries, token, on_event)
     base = (
-        Message("system", WRITER + "\n" + DIRECT_RULES),
+        Message("system", WRITER + "\n" + DIRECT_RULES + "\n" + DIRECT_CONTENT_RULES),
         Message("user", f"【当前生成对象】{current}\n\n{legacy[-1].content}\n\n【作品目录】\n{snapshot.directory()}"),
     )
     context = DiscussionContext(snapshot, _append_evidence(base, selected), task, "",

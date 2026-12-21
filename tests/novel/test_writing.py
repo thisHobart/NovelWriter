@@ -3,6 +3,8 @@ import pytest
 
 from core.generation.novel import DEFAULT_PROSE_STYLE, MATERIALS, STAGES, Novel
 from core.generation.writing import (
+    DIRECT_CONTENT_RULES,
+    WORLD_SETTING_INSTRUCTION,
     build_messages,
     chapter_plan,
     display_messages,
@@ -42,6 +44,13 @@ def test_only_upstream_material_is_sent_in_full(book, stage):
         assert "开篇标记" not in message.content and "第二章标记" not in message.content
         assert "使用 Markdown 格式输出" in message.content
     assert STAGES[stage] in message.content
+
+
+def test_world_prompt_is_story_driven_and_shared_expression_rules_apply(book):
+    message = build_messages(book, "world")[1].content
+    assert WORLD_SETTING_INSTRUCTION in message
+    assert all(term in message for term in ("故事前提", "关键限制", "冲突来源", "故事用途"))
+    assert DIRECT_CONTENT_RULES in message
 
 
 def test_parameters_are_manual_and_mandatory_material_is_checked_only_at_request(book):

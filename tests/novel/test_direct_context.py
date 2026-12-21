@@ -44,6 +44,7 @@ def test_direct_generation_plans_reads_and_runs_agent(monkeypatch):
     assert reply.text == "成稿"
     assert [kind for kind, _ in calls] == ["planner", "agent"]
     assert "铜牌只能在西闸找到" in calls[1][1][-1].content
+    assert "【内容表达规则】" in calls[1][1][0].content
 
 
 def test_direct_generation_rejects_invalid_planner_reply(monkeypatch):

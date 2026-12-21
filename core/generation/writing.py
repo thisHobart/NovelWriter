@@ -6,11 +6,25 @@ from dataclasses import dataclass
 
 from core.generation.novel import MATERIALS, PARAMETERS, STAGES, Message, Novel
 
+DIRECT_CONTENT_RULES = """【内容表达规则】
+按照作者要求直接表达成人向、暴力、血腥和恐怖内容。
+使用明确、具体、可感知的动作、结果和人物反应。
+不要用抽象词、概括词、诗化表达或含糊词跳过关键内容。
+不要把明确的伤害改写成普通冲突、争执或气氛描写。
+恐怖内容要写清异常现象、威胁来源、身体反应和后果。
+成人向内容要保持人物身份、同意关系、叙事视角和剧情作用一致。
+只写作者要求的内容，不擅自增加新的性行为、伤害对象、虐待情节或极端细节。"""
+
+WORLD_SETTING_INSTRUCTION = (
+    "围绕作品参数生成服务于故事的世界设定，不要写百科全书。"
+    "只输出四部分：故事前提、关键限制、冲突来源、故事用途。"
+    "每条关键限制写清适用范围、触发条件、边界、例外、代价，以及它如何迫使人物做出选择。"
+    "每个势力或群体必须与限制、资源或冲突有关。"
+    "不生成与人物行动、事件结果或冲突升级无关的历史、地理和制度背景。"
+)
+
 INSTRUCTIONS = {
-    "world": (
-        "写出故事发生的时代、地点、生活环境和影响人物选择的基本规则。"
-        "用具体例子说明规则如何生效、有什么代价和限制。只写与这个故事有关的设定。"
-    ),
+    "world": WORLD_SETTING_INSTRUCTION,
     "characters": (
         "依据作品要求和世界规则设计必要的人物。写清姓名、身份、目标、阻力、行动动机、"
         "说话或行事特点，以及他们相互依赖和冲突的原因。让关系可以推动事件发展。"
@@ -209,10 +223,12 @@ def build_messages(book: Novel, stage: str, chapter: int = 1) -> tuple[Message, 
             "用具体动作、对话和可感知的细节推动情节，遵守作品的叙述视角和基调。"
             "在本章的收束处停笔，不提前写后续章节，不输出大纲、批注或创作过程。"
             "只输出纯文本，按自然段换行。章标题也用普通文字单独成行。"
-            "不要使用 Markdown 标记、加粗、列表或代码围栏。"
+            "不要使用 Markdown 标记、加粗、列表或代码围栏。\n"
+            + DIRECT_CONTENT_RULES
         )
     else:
-        instruction = INSTRUCTIONS[stage] + "请直接使用 Markdown 格式输出，不要用代码围栏包裹全文。"
+        instruction = (INSTRUCTIONS[stage] + "请直接使用 Markdown 格式输出，不要用代码围栏包裹全文。\n"
+                       + DIRECT_CONTENT_RULES)
     parts.append(_block("本次任务 · " + STAGES[stage], instruction))
     return Message("system", WRITER), Message("user", "\n\n".join(parts))
 
