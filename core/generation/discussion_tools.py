@@ -44,15 +44,42 @@ TOOLS = {
 
 
 def tool_specs(snapshot: DiscussionSnapshot | None = None) -> list[dict]:
+    allowed = set(snapshot.allowed_stages) if snapshot and snapshot.allowed_stages else set(MATERIAL_KEYS) | {"chapters"}
     specs = []
     for name, (description, properties, required) in TOOLS.items():
+        if name in ("read_chapter", "read_chapter_plan") and "chapters" not in allowed:
+            continue
         if name == "read_material" and snapshot is not None and snapshot.prose_style is None:
             description = "读取一份材料的完整原文和位置。"
-            properties = {"stage": {"type": "string", "enum": ["parameters", *MATERIALS]}}
+        if name == "read_material":
+            material_stages = [stage for stage in MATERIAL_KEYS if stage in allowed and stage != "prose_style"]
+            if snapshot is not None and snapshot.prose_style is not None and "prose_style" in allowed:
+                material_stages.append("prose_style")
+            if not material_stages:
+                continue
+            properties = {"stage": {"type": "string", "enum": material_stages}}
+        elif name in ("search_work", "read_passage"):
+            stages = [stage for stage in STAGES if stage in allowed]
+            if not stages:
+                continue
+            properties = dict(properties)
+            properties["stage"] = {"type": "string", "enum": stages}
         specs.append({"type": "function", "function": {"name": name, "description": description, "parameters": {
             "type": "object", "properties": properties, "required": list(required), "additionalProperties": False,
         }}})
     return specs
+
+
+def _ensure_allowed(snapshot: DiscussionSnapshot, name: str, args: dict) -> None:
+    if not snapshot.allowed_stages:
+        return
+    if name in ("read_chapter", "read_chapter_plan"):
+        if "chapters" not in snapshot.allowed_stages:
+            raise ValueError("当前生成阶段不能读取正文或章节规划")
+        return
+    stage = args.get("stage")
+    if stage is not None and stage not in snapshot.allowed_stages:
+        raise ValueError("当前生成阶段不能读取指定材料")
 
 
 def parse_arguments(raw: str) -> dict:
@@ -149,7 +176,6 @@ def _search(snapshot: DiscussionSnapshot, args: dict, token: CancelToken,
         snapshot.document("chapters", chapter)
     matches = []
     sources = []
-    skipped = 0
     documents = hits = paragraphs = 0
 
     def counts() -> SearchProgress:
@@ -192,6 +218,7 @@ def run_tool(snapshot: DiscussionSnapshot, name: str, args: dict, token: CancelT
              on_progress: Callable[[SearchProgress], None] | None = None) -> ToolResult:
     token.raise_if_cancelled()
     validate_arguments(name, args)
+    _ensure_allowed(snapshot, name, args)
     if name == "get_work_overview":
         current = snapshot.document(snapshot.stage, snapshot.chapter)
         return ToolResult({"current": current.location.label, "directory": snapshot.directory()})

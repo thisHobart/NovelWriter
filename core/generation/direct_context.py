@@ -114,18 +114,17 @@ def _append_evidence(messages: tuple[Message, ...], selected: list[tuple[Discuss
     return (*messages[:-1], replace(user, content=user.content + "\n\n" + "\n\n".join(additions)))
 
 
-def _trace_reply(config: api.APIConfig, result: discussion.DiscussionResult,
-                 planner: text_model.Reply) -> text_model.Reply:
+def _trace_reply(config: api.APIConfig, result: discussion.DiscussionResult) -> text_model.Reply:
     rounds = result.trace.rounds
     last = rounds[-1] if rounds else None
-    usages = [planner.request.usage, *(round.usage for round in rounds)]
+    usages = [round.usage for round in rounds]
     values = lambda field: [getattr(item, field) for item in usages
                             if type(getattr(item, field)) is int]
     prompts, completions, totals = values("prompt"), values("completion"), values("total")
     usage = Usage(sum(prompts) if len(prompts) == len(usages) else None,
                   sum(completions) if len(completions) == len(usages) else None,
                   sum(totals) if len(totals) == len(usages) else None)
-    estimates = [planner.request.estimated_total, *(round.estimated_total for round in rounds)]
+    estimates = [round.estimated_total for round in rounds]
     estimate = sum(estimates) if all(value is not None for value in estimates) else None
     record = RequestRecord(result.trace.messages, config.provider, config.model,
                            last.returned_model if last else "",
@@ -138,9 +137,8 @@ def direct_generate(saved: Novel, stage: str, chapter: int,
                     progress: Callable[[str], None] | None = None,
                     *, stream: bool = False,
                     on_event: EventSink = ignore_event) -> text_model.Reply:
-    """Run planner + retrieval + generation for one saved generation target."""
+    """Run one generation Agent and let it decide whether to use read-only tools."""
     legacy = build_messages(saved, stage, chapter)
-    task = legacy[-1].content.rsplit("\n\n", 1)[-1]
     required = MATERIALS if stage == "chapters" else MATERIALS[:MATERIALS.index(stage)]
     # 工具与基础材料共用已保存的上游范围，不能检索目标章旧稿或后文。
     inputs = Novel(parameters=saved.parameters.copy(),
@@ -151,34 +149,19 @@ def direct_generate(saved: Novel, stage: str, chapter: int,
                    and bool(saved.active_prose_style.strip()))
     snapshot = DiscussionSnapshot.copy(inputs, inputs, stage, chapter)
     current = snapshot.document(stage, snapshot.chapter).location.label
-    task = f"【作品参数】\n{snapshot.document('parameters').text}\n\n{task}"
-
-    planner = text_model.complete
-    planner_events = lambda event: on_event(event) if event.kind == "request_sent" else None
-    planner_kwargs = {
-        "progress": (lambda state: progress("正在规划查阅材料") if progress else None),
-        "stream": stream,
-        "on_event": planner_events,
-    }
-    try:
-        signature = inspect.signature(planner)
-        if not any(parameter.kind == inspect.Parameter.VAR_KEYWORD
-                   for parameter in signature.parameters.values()):
-            planner_kwargs = {name: value for name, value in planner_kwargs.items()
-                              if name in signature.parameters}
-    except (TypeError, ValueError):
-        pass
-    planned = planner(config, planner_messages(snapshot, task), token, **planner_kwargs)
-    if planned.notice:
-        raise ValueError(planned.notice)
-    queries = parse_queries(planned.text)
-    selected = staged_retrieval(snapshot, queries, token, on_event)
+    allowed = ("parameters", *required)
+    if stage == "chapters":
+        allowed += ("chapters",)
+        if saved.active_prose_style.strip():
+            allowed += ("prose_style",)
+    snapshot = replace(snapshot, allowed_stages=allowed)
+    task = legacy[-1].content
     base = (
         Message("system", WRITER + "\n" + DIRECT_RULES + "\n" + DIRECT_CONTENT_RULES),
-        Message("user", f"【当前生成对象】{current}\n\n{legacy[-1].content}\n\n【作品目录】\n{snapshot.directory()}"),
+        Message("user", f"【当前生成对象】{current}\n\n{task}\n\n【作品目录】\n{snapshot.directory()}\n\n"
+                         "先判断现有材料是否足够。只有缺少依据、需要核对旧稿或存在冲突时才调用只读工具。"),
     )
-    context = DiscussionContext(snapshot, _append_evidence(base, selected), task, "",
-                                tuple(source for source, _, _ in selected), True)
+    context = DiscussionContext(snapshot, base, task, "", (), True)
     agent = discussion.discuss
     agent_kwargs = {
         "progress": (lambda state, _fraction: progress(state) if progress else None),
@@ -198,4 +181,4 @@ def direct_generate(saved: Novel, stage: str, chapter: int,
     notice = getattr(result, "notice", "")
     if result.error or notice or result.cancelled or not result.text.strip():
         raise ValueError(result.error or notice or "Agent 未返回可用正文")
-    return _trace_reply(config, result, planned)
+    return _trace_reply(config, result)

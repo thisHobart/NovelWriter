@@ -181,6 +181,8 @@ class DiscussionSnapshot:
     # 独立保存，不进入全文搜索、标题摘录或普通材料索引。
     prose_style: Document | None
     positions: tuple[tuple[str, int], ...] = ()
+    # 直接生成可按阶段限制模型可读取的材料范围。空值表示讨论使用完整快照。
+    allowed_stages: tuple[str, ...] = ()
 
     @classmethod
     def copy(cls, book: Novel, saved: Novel, stage: str, chapter: int | None) -> DiscussionSnapshot:
