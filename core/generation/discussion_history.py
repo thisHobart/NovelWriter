@@ -3,6 +3,7 @@
 import re
 
 from core.generation.novel import Message
+from core.generation.text_model import estimate_tokens
 
 _DECISION = re.compile(r"(?:我|我们)(?:决定|选定|定下|采纳|确认|定)|就定|定稿|撤回|取消|改为|改成|改用|不再采用")
 _REFERENCE = (r"(?:第[一二三四五六七八九十\d]+(?:个|种|项|条|版|案)|"
@@ -17,6 +18,9 @@ _SHORT_SELECTION = re.compile(
 _NOTE = Message("assistant", "【历史摘录说明】历史仅为摘录。不要推断未提供的信息。")
 _RECENT_PAIRS = 4
 _OLD_PAIRS = 8
+# 历史只占讨论上下文的一小部分。这个预算来自历史摘录实验，按本地估算公式计算，
+# 不代表服务商的上下文上限。当前页和工具结果仍单独计算。
+HISTORY_TOKEN_BUDGET = 12_000
 
 
 def _author_question(content: str) -> str:
@@ -38,9 +42,24 @@ def _depends_on_previous(question: str) -> bool:
                for clause in re.split(r"[，,。！!；;]", question))
 
 
-def compact_history(history: list[Message], question: str) -> list[Message]:
-    if len(history) <= 2 * (_RECENT_PAIRS + _OLD_PAIRS) or len(history) % 2:
+def _tokens(messages: list[Message]) -> int:
+    return sum(4 + estimate_tokens(message.content) for message in messages)
+
+
+def compact_history(history: list[Message], question: str,
+                    budget: int | None = HISTORY_TOKEN_BUDGET) -> list[Message]:
+    """按不可拆分的问答组选择历史，预算只影响本次请求，不改原会话。
+
+    最近几轮始终保留。旧历史优先保留首轮、作者决定、当前问题相关轮次和
+    短确认所依赖的前一轮。预算不足时跳过整组，避免留下没有上下文的确认。
+    """
+    if len(history) % 2:
         return history
+    if len(history) <= 2 * _RECENT_PAIRS:
+        return history
+    if len(history) <= 2 * (_RECENT_PAIRS + _OLD_PAIRS):
+        if budget is None or _tokens(history) <= budget:
+            return history
     pairs = list(zip(history[::2], history[1::2]))
     if any(user.role != "user" or reply.role != "assistant" for user, reply in pairs):
         return history
@@ -66,8 +85,15 @@ def compact_history(history: list[Message], question: str) -> list[Message]:
             candidates.append((priority, range(start, min(end, old_end))))
 
     indices = []
+    retained = [pair for pair in pairs[old_end:]]
+    used = _tokens([_NOTE, *(message for pair in retained for message in pair)])
+    available = None if budget is None else max(0, budget - used)
     for _, group in sorted(candidates, key=lambda candidate: candidate[0], reverse=True):
-        if len(indices) + len(group) <= _OLD_PAIRS:
+        candidate = [message for index in group for message in pairs[index]]
+        if len(indices) + len(group) <= _OLD_PAIRS and (
+                available is None or _tokens(candidate) <= available):
             indices.extend(group)
-    retained = [pairs[index] for index in sorted(indices)] + pairs[old_end:]
+            if available is not None:
+                available -= _tokens(candidate)
+    retained = [pairs[index] for index in sorted(indices)] + retained
     return [_NOTE, *(message for pair in retained for message in pair)]

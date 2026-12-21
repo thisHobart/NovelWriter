@@ -59,6 +59,7 @@ class DiscussionSource:
     first_line: int | None = None
     last_line: int | None = None
     unsaved: bool = False
+    chapter_id: str | None = None
 
     @property
     def label(self) -> str:
@@ -82,6 +83,7 @@ class DiscussionTurn:
     quote: str
     sources: tuple[DiscussionSource, ...] = ()
     quote_source: DiscussionSource | None = None
+    chapter_id: str | None = None
 
 
 @dataclass
@@ -209,6 +211,9 @@ class Novel:
     last_discussion: DiscussionTrace | None = None
     prose_style: str = DEFAULT_PROSE_STYLE
     prose_style_enabled: bool = True
+    # 章号是当前阅读位置。首次调整目录时为原有章节建立稳定身份。
+    chapter_ids: dict[int, str] = field(default_factory=dict)
+    deleted_chapter_ids: list[str] = field(default_factory=list)
 
     @property
     def active_prose_style(self) -> str:

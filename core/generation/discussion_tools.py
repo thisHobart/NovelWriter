@@ -123,7 +123,9 @@ def tool_action(name: str, args: dict) -> str:
 
 
 def _source(source: DiscussionSource) -> dict:
-    return {**asdict(source), "label": source.label}
+    data = asdict(source)
+    data.pop("chapter_id")
+    return {**data, "label": source.label}
 
 
 def _passages(parts: tuple[tuple[DiscussionSource, str], ...]) -> ToolResult:

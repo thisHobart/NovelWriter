@@ -4,11 +4,13 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from dataclasses import dataclass, replace
+from functools import cached_property
 from itertools import accumulate
 from operator import itemgetter
 
+from core.generation.chapter_management import PlanIndex, chapter_positions, location_label
 from core.generation.discussion_access import ACCESS_RULES
-from core.generation.discussion_history import compact_history
+from core.generation.discussion_history import HISTORY_TOKEN_BUDGET, compact_history
 from core.generation.discussion_quote import QUOTE_INSTRUCTION, HistoricalQuote, previous_quote
 from core.generation.novel import (
     MATERIALS,
@@ -19,7 +21,7 @@ from core.generation.novel import (
     Message,
     Novel,
 )
-from core.generation.writing import CHAPTER_HEADING, chapter_plan_ranges
+from core.generation.writing import chapter_headings, chapter_plan_ranges
 
 # 本地假定的上下文窗口，由输入和输出共享。
 DEFAULT_DISCUSSION_CONTEXT_TOKENS = 256_000
@@ -92,12 +94,17 @@ class Document:
     def location(self) -> DiscussionSource:
         return DiscussionSource(self.stage, self.chapter, unsaved=self.unsaved)
 
-    def source(self, start: int, end: int, *, chapter: int | None = None) -> DiscussionSource:
-        return DiscussionSource(
-            self.stage, self.chapter if chapter is None else chapter,
+    @cached_property
+    def plan_index(self) -> PlanIndex:
+        return PlanIndex(self.text)
+
+    def source(self, start: int, end: int) -> DiscussionSource:
+        source = DiscussionSource(
+            self.stage, self.chapter,
             bisect_right(self.line_starts, start), bisect_right(self.line_starts, end - 1),
             self.unsaved,
         )
+        return self.plan_index.locate(source) if self.stage == "scenes" else source
 
     def passage(self, first: int, last: int) -> tuple[DiscussionSource, str]:
         if first < 1 or first > last or last > len(self.line_starts):
@@ -106,25 +113,35 @@ class Document:
         end = self.line_starts[last] if last < len(self.line_starts) else len(self.text)
         return self.source(start, end), self.text[start:end]
 
-    def locate(self, quote: str, hint: DiscussionSource | None = None) -> DiscussionSource | None:
+    def locate(self, quote: str, hint: DiscussionSource | None = None, *,
+               ranges: tuple[tuple[int, int], ...] | None = None) -> DiscussionSource | None:
         """优先核对选中位置。原稿已变化时，仅接受唯一匹配。"""
         markdown = self.stage in MATERIALS
         needle = _visible(quote) if markdown else quote.replace("\r\n", "\n").strip()
         if not needle:
             return None
-        if hint and hint.first_line and hint.last_line and hint.last_line <= len(self.line_starts):
+        if ranges is None:
+            ranges = ((1, len(self.line_starts)),)
+        if (hint and hint.first_line and hint.last_line
+                and any(a <= hint.first_line <= hint.last_line <= b for a, b in ranges)):
             source, text = self.passage(hint.first_line, hint.last_line)
             if needle in (_visible(text) if markdown else text.replace("\r\n", "\n")):
                 return source
         lines = [_visible(line) if markdown else line + "\n" for line in self.text.splitlines()]
-        joined = "".join(lines)
-        index = joined.find(needle)
-        if index < 0 or joined.find(needle, index + 1) >= 0:
-            return None
-        ends = list(accumulate(map(len, lines)))
-        first = bisect_right(ends, index) + 1
-        last = bisect_right(ends, index + len(needle) - 1) + 1
-        return self.passage(first, last)[0]
+        found = None
+        for first, last in ranges:
+            segment = lines[first - 1:last]
+            joined = "".join(segment)
+            index = joined.find(needle)
+            if index < 0:
+                continue
+            if found is not None or joined.find(needle, index + 1) >= 0:
+                return None
+            ends = list(accumulate(map(len, segment)))
+            left = bisect_right(ends, index) + first
+            right = bisect_right(ends, index + len(needle) - 1) + first
+            found = self.passage(left, right)[0]
+        return found
 
     def paragraphs(self) -> tuple[tuple[int, int], ...]:
         """按自然段返回字符区间，Markdown 标题与列表项分别起段。"""
@@ -163,6 +180,7 @@ class DiscussionSnapshot:
     chapter: int | None
     # 独立保存，不进入全文搜索、标题摘录或普通材料索引。
     prose_style: Document | None
+    positions: tuple[tuple[str, int], ...] = ()
 
     @classmethod
     def copy(cls, book: Novel, saved: Novel, stage: str, chapter: int | None) -> DiscussionSnapshot:
@@ -174,16 +192,20 @@ class DiscussionSnapshot:
         documents = [parameter_document]
         for key in MATERIALS:
             documents.append(Document.copy(key, None, book.texts[key], saved.texts[key]))
-        numbers = book.chapters.keys() | saved.chapters.keys()
+        numbers = book.chapters.keys() | book.chapter_ids.keys()
+        if not (book.chapter_ids or book.deleted_chapter_ids):
+            numbers = numbers | saved.chapters.keys()
         if stage == "chapters":
             numbers = numbers | {chapter}
-        documents.extend(
-            Document.copy("chapters", number, book.chapters.get(number, ""), saved.chapters.get(number, ""))
-            for number in sorted(numbers)
-        )
+        for number in sorted(numbers):
+            doc = Document.copy("chapters", number, book.chapters.get(number, ""), saved.chapters.get(number, ""))
+            if book.chapter_ids.get(number) != saved.chapter_ids.get(number):
+                doc = replace(doc, unsaved=True)
+            documents.append(doc)
         style = (Document.copy("prose_style", None, book.prose_style, saved.active_prose_style)
                  if book.prose_style_enabled else None)
-        return cls(tuple(documents), stage, chapter if stage == "chapters" else None, style)
+        return cls(tuple(documents), stage, chapter if stage == "chapters" else None, style,
+                   tuple(chapter_positions(book).items()))
 
     def document(self, stage: str, chapter: int | None = None) -> Document:
         if stage == "prose_style" and chapter is None:
@@ -203,7 +225,8 @@ class DiscussionSnapshot:
             ranges = chapter_plan_ranges(doc.text, chapter)
         except ValueError:
             raise ValueError(f"场景规划中没有第 {chapter} 章") from None
-        return tuple((doc.source(start, end, chapter=chapter), doc.text[start:end]) for start, end in ranges)
+        # 工具请求中的章号不是归属证据。自由格式规划和公共说明不应创建章节。
+        return tuple((doc.source(start, end), doc.text[start:end]) for start, end in ranges)
 
     def directory(self) -> str:
         style = self.prose_style
@@ -217,7 +240,7 @@ class DiscussionSnapshot:
                     if doc.text.strip() else "暂无内容")
             entries.append(f"{key} · {doc.location.label} · {size}")
             entries.extend(_headings(doc.stage, doc.text.splitlines()))
-        planned = sorted({int(match[1]) for match in CHAPTER_HEADING.finditer(self.document("scenes").text)})
+        planned = sorted({int(match[1]) for match in chapter_headings(self.document("scenes").text)})
         if planned:
             entries.append("场景规划识别到的章号：" + "、".join(map(str, planned)))
         return "\n".join(entries)
@@ -262,7 +285,8 @@ class DiscussionContext:
     historical_quote: HistoricalQuote | None = None
 
 
-def _history(session: Conversation) -> list[Message]:
+def _history(session: Conversation, positions: dict[str, int] | None = None) -> list[Message]:
+    positions = positions or {}
     turns = {turn.message_index: turn for turn in session.turns}
     history = []
     latest = max((i for i, msg in enumerate(session.messages) if msg.role == "user"), default=-1)
@@ -273,11 +297,20 @@ def _history(session: Conversation) -> list[Message]:
         question, quote = message.content, ""
         parts = []
         if (turn := turns.get(index)) is not None:
-            label = DiscussionSource(turn.stage, turn.chapter).label
+            label = location_label(DiscussionSource(turn.stage, turn.chapter, chapter_id=turn.chapter_id), positions)
             parts.append(f"【当时的讨论对象】{label}")
             quote = turn.quote
             if turn.quote_source:
-                parts.append(f"【当时引用位置】{turn.quote_source.label}")
+                parts.append(f"【当时引用位置】{location_label(turn.quote_source, positions)}")
+            changed = {}
+            for source in turn.sources:
+                if source.chapter is not None:
+                    summary = replace(source, first_line=None, last_line=None)
+                    location = location_label(summary, positions)
+                    if location != summary.label:
+                        changed[location] = None
+            if changed:
+                parts.append("【历史来源位置变化】" + "、".join(changed))
         elif question.startswith("【引用选段】\n"):
             old, separator, past = question.partition("\n\n【作者的问题】\n")
             if separator and past.strip():
@@ -295,11 +328,18 @@ def _quote_document(snapshot: DiscussionSnapshot, session: Conversation) -> Docu
     """旧会话只存了来源标签。跨页引用始终从原来选中的材料取相邻段落。"""
     hint = session.quote_source
     if hint:
+        number = hint.chapter
+        if number is not None and (snapshot.positions or hint.chapter_id):
+            number = dict(snapshot.positions).get(hint.chapter_id)
+            if not number:
+                return None
         try:
-            return snapshot.document(hint.stage, hint.chapter)
+            return snapshot.document(hint.stage, number if hint.stage == "chapters" else None)
         except ValueError:
             return None
     label = session.quote.partition("\n")[0].removesuffix("（未保存）")
+    if snapshot.positions and (label == STAGES["chapters"] or label.startswith("第 ")):
+        return None
     if label == STAGES["chapters"] and snapshot.stage == "chapters":
         return snapshot.document("chapters", snapshot.chapter)
     return next((d for d in snapshot.documents if d.location.label.removesuffix("（未保存）") == label), None)
@@ -309,12 +349,39 @@ def _include_quote(snapshot: DiscussionSnapshot, session: Conversation, parts: l
                    sources: list[DiscussionSource]) -> DiscussionSource | None:
     doc = _quote_document(snapshot, session)
     selection = session.quote.partition("\n")[2]
-    source = doc.locate(selection, session.quote_source) if doc else None
+    hint = session.quote_source
+    ranges = None
+    number = hint.chapter if hint else None
+    if hint and hint.chapter is not None and (snapshot.positions or hint.chapter_id):
+        positions = dict(snapshot.positions)
+        label = location_label(hint, positions)
+        if label != hint.label:
+            parts.append(f"【引用时的位置】{label}")
+        number = positions.get(hint.chapter_id)
+    if doc and doc.stage == "scenes" and number:
+        # 行号会随章纲移动。只能在该章的原文区间核对，不能借用另一章的同一句话。
+        try:
+            offsets = chapter_plan_ranges(doc.text, number, include_shared=False)
+        except ValueError:
+            offsets = ()
+        sections = (doc.source(a, b) for a, b in offsets)
+        ranges = tuple((s.first_line, s.last_line) for s in sections)
+    position = hint
+    if doc and doc.stage == "scenes" and snapshot.positions and not number:
+        position = None  # 旧稿未能确认归属的行号在重排后不再可靠。
+    source = doc.locate(selection, position, ranges=ranges) if doc else None
+    if source and source.stage == "scenes" and snapshot.positions and not number and source.chapter:
+        # 若首次重排前就没能核实所属章，删除一处重复句后留下的唯一匹配也可能是另一章。
+        source = None
     if not source:
         if doc or session.quote_source:
             parts.append("【引用提示】当前稿中无法唯一定位该选段，以下为引用时的文字。")
+        elif snapshot.positions:
+            parts.append("【引用提示】旧选段缺少可靠的来源，当前位置待核对。")
         parts.append(f"【作者明确引用的选段】\n{session.quote}")
         return session.quote_source
+    if ranges:
+        source = replace(source, chapter=number)
 
     # 明确引用文风时只发送选中的文字，其他行仍需按权限查阅。
     if doc.stage == "prose_style":
@@ -327,6 +394,10 @@ def _include_quote(snapshot: DiscussionSnapshot, session: Conversation, parts: l
                   and s.first_line <= source.first_line and s.last_line >= source.last_line for s in sources)
     if not covered:
         surrounding, passage = doc.neighbors(source)
+        if ranges:
+            start, end = next((a, b) for a, b in ranges if a <= source.first_line and source.last_line <= b)
+            surrounding, passage = doc.passage(max(start, surrounding.first_line), min(end, surrounding.last_line))
+            surrounding = replace(surrounding, chapter=number)
         parts.append(f"【选段前后文 · {surrounding.label}】\n{passage}")
         sources.append(surrounding)
     sources.append(source)
@@ -336,6 +407,9 @@ def _include_quote(snapshot: DiscussionSnapshot, session: Conversation, parts: l
     else:
         focus = f"{source.label}\n{selection}"
     parts.append(f"【作者明确引用的选段】\n{focus}")
+    # 选段原文和历史章号应成对保留。当前实际提供的原文位置已记录在 sources。
+    if hint and hint.chapter is not None and (hint.chapter_id or hint.stage == "scenes" or snapshot.positions):
+        return hint
     return source
 
 
@@ -379,7 +453,8 @@ def build_context(snapshot: DiscussionSnapshot, session: Conversation, *,
     historical_quote = previous_quote(session)
     if historical_quote:
         parts.append(QUOTE_INSTRUCTION)
-    history = compact_history(_history(session), question)
+    history = compact_history(_history(session, dict(snapshot.positions)), question,
+                              budget=HISTORY_TOKEN_BUDGET)
     messages = (Message("system", rules), *history, Message("user", "\n\n".join(parts)))
     return DiscussionContext(snapshot, messages, question, quote, tuple(dict.fromkeys(sources)), allow_tools,
                              quote_source, historical_quote)

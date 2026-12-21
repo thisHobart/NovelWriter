@@ -65,7 +65,11 @@ def turn_quote(turn: DiscussionTurn) -> HistoricalQuote | None:
         return None
     label, _, text = turn.quote.partition("\n")
     # 预览选段可能在发送时才定位到行号，保存也会改变未保存标识。
-    plain_label = DiscussionSource(source.stage, source.chapter).label
-    if label.removesuffix("（未保存）") not in (plain_label, source.label.removesuffix("（未保存）")) or not text.strip():
+    accepted = {DiscussionSource(source.stage, source.chapter).label, source.label.removesuffix("（未保存）")}
+    if source.stage == "scenes" and source.chapter is not None:
+        # 场景规划选段可在定位后补出所属章号，保留原有预览/编辑标签。
+        accepted.add(DiscussionSource("scenes").label)
+        accepted.add(DiscussionSource("scenes", None, source.first_line, source.last_line).label)
+    if label.removesuffix("（未保存）") not in accepted or not text.strip():
         return None
     return HistoricalQuote(text, source)

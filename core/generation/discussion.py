@@ -236,6 +236,8 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
                 completed_calls[index] = completed
                 rounds[-1] = replace(reply, calls=tuple(completed_calls))
                 on_lookup(outcome)
+                if policy == DIRECT_CONTEXT_TOOL_POLICY and not completed.executed:
+                    raise ValueError(outcome)
             if len(seen) == before:
                 raise ValueError("模型反复发出相同的查阅请求，本轮讨论已停止")
 

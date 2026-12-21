@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from core.generation.novel import MATERIALS, PARAMETERS, STAGES, Message, Novel
 
@@ -57,10 +58,93 @@ def generated_chapter_text(text: str) -> str:
 # 新规划使用“第 1 章”，旧目录合并后会有独立的“【第 1 章场景】”。
 CHAPTER_HEADING = re.compile(
     r"(?m)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?(?:【)?第[ \t]*([0-9]+)[ \t]*章"
-    r"(?=[ \t：:、.·｜|\-*】\r\n]|场景】|$)"
+    r"(?=[ \t　：:、.·｜|—\-*】\r\n]|场景】|$)"
 )
-PLAN_GROUP = re.compile(r"(?m)(?=^【(?:章节大纲 · [^】\n]+|第 [0-9]+ 章场景)】)")
+OUTLINE_GROUP = re.compile(r"(?m)^【章节大纲 · [^】\n]+】")
 SCENE_GROUP = re.compile(r"(?m)^【第 [0-9]+ 章场景】")
+_MARKDOWN_TITLE = re.compile(r"(?m)^[ \t]*(#{1,6})[ \t]+")
+_OTHER_CHAPTER = re.compile(
+    r"(?m)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?【?第[ \t]*[零〇一二两三四五六七八九十百千万]+[ \t]*章"
+    r"(?=[ \t　：:、.·｜|—\-*】\r\n]|场景】|$)"
+)
+_FENCE = re.compile(r"(?m)^[ \t]*(```+|~~~+)[^\n]*")
+
+
+def _outside_fences(text: str, pattern: re.Pattern[str]) -> list[re.Match[str]]:
+    if "```" not in text and "~~~" not in text:
+        return list(pattern.finditer(text))
+    matches = []
+    fence = ""
+    start = 0
+    for mark in _FENCE.finditer(text):
+        if not fence:
+            matches.extend(pattern.finditer(text, start, mark.start()))
+            fence = mark[1]
+        elif mark[1].startswith(fence) and not text[mark.end(1):mark.end()].strip():
+            fence = ""
+            start = mark.end()
+    if not fence:
+        matches.extend(pattern.finditer(text, start))
+    return matches
+
+
+def chapter_headings(text: str) -> list[re.Match[str]]:
+    """目录、分章和调整顺序共用标题识别，代码示例不参与章节操作。"""
+    matches = []
+    for heading in _outside_fences(text, CHAPTER_HEADING):
+        try:
+            if int(heading[1]) > 0:
+                matches.append(heading)
+        except ValueError:
+            # 超过 Python 整数长度限制的异常输入按普通文字保留。
+            continue
+    return matches
+
+
+@dataclass(frozen=True)
+class PlanGroup:
+    """一段公共说明或一幕的说明，后接本组各章区间。"""
+
+    start: int
+    prefix_end: int
+    outline: bool
+    unassigned: bool
+    sections: tuple[tuple[re.Match[str], int], ...]
+
+
+def plan_groups(text: str) -> list[PlanGroup]:
+    headings = chapter_headings(text)
+    boundaries = {0, len(text)}
+    # 混合编号时，未识别的标题不能被当成前一章内容一起删除。
+    unassigned = {m.start() for m in _outside_fences(text, _OTHER_CHAPTER)}
+    boundaries.update(unassigned)
+    boundaries.update(m.start() for m in _outside_fences(text, OUTLINE_GROUP))
+    # 旧稿常把各幕大纲列完后再附逐章场景。场景单独排序，不带走前一幕说明。
+    scenes = [m.start() for m in headings if SCENE_GROUP.match(text, m.start())]
+    if scenes and not any(m.start() > scenes[0] and not SCENE_GROUP.match(text, m.start()) for m in headings):
+        boundaries.add(scenes[0])
+    # 与章标题同级或更高的独立 Markdown 标题（如附录）不随前章删除。
+    chapter_starts = {m.start() for m in headings}
+    depth = 0
+    for title in _outside_fences(text, _MARKDOWN_TITLE):
+        if title.start() in chapter_starts:
+            depth = len(title[1])
+        elif depth and len(title[1]) <= depth:
+            boundaries.add(title.start())
+            depth = 0
+    ends = sorted(boundaries)
+    groups = []
+    cursor = 0
+    for start, end in zip(ends, ends[1:]):
+        first = cursor
+        while cursor < len(headings) and headings[cursor].start() < end:
+            cursor += 1
+        group = headings[first:cursor]
+        sections = tuple((m, group[i + 1].start() if i + 1 < len(group) else end)
+                         for i, m in enumerate(group))
+        groups.append(PlanGroup(start, group[0].start() if group else end,
+                                bool(OUTLINE_GROUP.match(text, start)), start in unassigned, sections))
+    return groups
 
 
 def chapter_plan(text: str, chapter: int) -> str:
@@ -68,39 +152,25 @@ def chapter_plan(text: str, chapter: int) -> str:
     return "".join(text[start:end] for start, end in chapter_plan_ranges(text, chapter))
 
 
-def chapter_plan_ranges(text: str, chapter: int) -> tuple[tuple[int, int], ...]:
+def chapter_plan_ranges(text: str, chapter: int, *, include_shared: bool = True) -> tuple[tuple[int, int], ...]:
     """与生成共用分章规则，并保留各段在场景规划原文中的位置。"""
     sections: list[tuple[int, int]] = []
     found = structured = False
-    headings_in_text = list(CHAPTER_HEADING.finditer(text))
-    public_end = headings_in_text[0].start() if headings_in_text else 0
-    public = (0, public_end) if public_end and not PLAN_GROUP.search(text[:public_end]) else None
-    boundaries = [0, *(match.start() for match in PLAN_GROUP.finditer(text)), len(text)]
-    for start, end in zip(boundaries, boundaries[1:]):
-        group = text[start:end]
-        headings = list(CHAPTER_HEADING.finditer(group))
-        if not headings:
-            if start < end:
-                sections.append((start, end))
-            continue
-        structured = True
-        # 旧作每一幕的大纲有独立标题和说明，只保留本章所在的那一幕。
-        selected = [i for i, match in enumerate(headings) if int(match[1]) == chapter]
-        if not selected:
-            continue
-        found = True
-        if (public is not None and public not in sections
-                and any(SCENE_GROUP.search(group[:headings[i].start()]) for i in selected)):
-            sections.append(public)
-        if headings[0].start():
-            prefix = text[start:start + headings[0].start()]
-            if not SCENE_GROUP.search(prefix):
-                sections.append((start, start + headings[0].start()))
-        for i in selected:
-            stop = headings[i + 1].start() if i + 1 < len(headings) else len(group)
-            sections.append((start + headings[i].start(), start + stop))
+    for group in plan_groups(text):
+        selected = [(m.start(), stop) for m, stop in group.sections if int(m[1]) == chapter]
+        structured |= bool(group.sections)
+        found |= bool(selected)
+        # 一幕只剩本章时，删除该章也会移除专属幕说明，预览应完整列出。
+        exclusive = group.outline and bool(selected) and len(selected) == len(group.sections)
+        applicable = not group.outline or not group.sections or selected
+        if (group.start < group.prefix_end and not group.unassigned
+                and (exclusive or (include_shared and applicable))):
+            sections.append((group.start, group.prefix_end))
+        sections.extend(selected)
     if structured and not found:
         raise ValueError(f"请先在场景规划中补充并保存第 {chapter} 章的大纲和场景")
+    if not structured and text and include_shared:
+        return ((0, len(text)),)
     return tuple(sections)
 
 
