@@ -334,7 +334,8 @@ def test_grant_search_and_save_during_the_followup(local, cancel):
     until(lambda: not w.busy)
     assert panel.access_request and not panel.session.messages and not panel.session.turns
     assert_layout(panel)
-    assert not panel.progress.isVisible() and panel.approve_access.isEnabled()
+    assert panel.progress.isVisible() and "等待你决定" in panel.progress.text()
+    assert panel.approve_access.isEnabled()
     assert w.save() and not w.dirty
     w.chapter_page.editor.setPlainText("作者已改稿")
     panel.approve_access.click()
