@@ -192,7 +192,6 @@ class RevisionPanel(QWidget):
     quote_requested = Signal()
     send_requested = Signal()
     preview_requested = Signal()
-    trace_requested = Signal()
     access_decided = Signal(object, str)
 
     def __init__(self) -> None:
@@ -284,10 +283,6 @@ class RevisionPanel(QWidget):
         self.preview = secondary_button("查看提示词")
         self.preview.clicked.connect(self.preview_requested)
         row.addWidget(self.preview)
-        self.trace_button = secondary_button("请求记录")
-        self.trace_button.clicked.connect(self.trace_requested)
-        self.trace_button.hide()
-        row.addWidget(self.trace_button)
         row.addStretch()
         row.addWidget(self.cancel_access)
         self.send = primary_button("发送")
