@@ -23,8 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.common import api_providers as api
-from core.common.cancellation import CancelToken
-from core.generation import discussion, text_model
+from core.common.cancellation import CancelToken, GenerationCancelled
+from core.generation import direct_context, discussion, text_model
 from core.generation.discussion_context import (
     DEFAULT_DISCUSSION_CONTEXT_TOKENS,
     DiscussionContext,
@@ -525,7 +525,7 @@ class NovelWorkspace(QWidget):
                 self._set_material(stage, text)
             return True
 
-        self._request(key, label, messages, show_result, page)
+        self._request(key, label, messages, show_result, page, agentic=True)
 
     def _quote(self) -> None:
         page = self.stack.currentWidget()
@@ -737,7 +737,7 @@ class NovelWorkspace(QWidget):
             self.status.render_task()
 
     def _request(self, key: str, label: str, messages: tuple[Message, ...],
-                 accept: Callable[[str], bool], page: ContentPage) -> None:
+                 accept: Callable[[str], bool], page: ContentPage, *, agentic: bool = False) -> None:
         try:
             config = api.get_config(self.selected_model())
         except (OSError, ValueError) as exc:
@@ -761,9 +761,24 @@ class NovelWorkspace(QWidget):
         relay = StreamRelay(self, token, update)
 
         def generate(report: Callable[[str, float], None]) -> text_model.Reply:
+            progress = lambda state: report(f"{label} · {state}", -1)
+            if agentic:
+                try:
+                    generate_agent = direct_context.direct_generate
+                    kwargs = _supported_keywords(generate_agent, {
+                        "progress": lambda state: report(f"{label} · {state}", -1),
+                        "stream": stream,
+                        "on_event": relay.push,
+                    })
+                    return generate_agent(self.saved, self.stage, self.chapter_page.chapter.value(),
+                                          config, token, **kwargs)
+                except GenerationCancelled:
+                    raise
+                except Exception:
+                    report(f"{label} · Agent 上下文失败，回退基础生成", -1)
             complete = text_model.complete
             kwargs = _supported_keywords(complete, {
-                "progress": lambda state: report(f"{label} · {state}", -1),
+                "progress": progress,
                 "stream": stream,
                 "on_event": relay.push,
             })

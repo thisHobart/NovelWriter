@@ -2,6 +2,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -299,3 +300,73 @@ def test_direct_text_and_events_have_matching_secret_filter(monkeypatch):
     assert result.text == "".join(e.text for e in events) == "正文 [已隐藏]"
     assert result.request.usage.actual == 8 and result.request.returned_model == "actual"
     assert events[-1].kind == "stream_completed"
+
+
+def test_responses_stream_assembles_text_and_function_call(monkeypatch):
+    response = SimpleNamespace(model="responses-model", usage=SimpleNamespace(
+        input_tokens=3, output_tokens=4, total_tokens=7))
+    stream_events = [
+        SimpleNamespace(type="response.output_text.delta", delta="先查"),
+        SimpleNamespace(type="response.output_item.added", item=SimpleNamespace(
+            type="function_call", id="item-1", call_id="call-1", name="search_work")),
+        SimpleNamespace(type="response.function_call_arguments.delta",
+                       item_id="item-1", delta='{"query":"铜牌"}'),
+        SimpleNamespace(type="response.output_item.done",
+                       item=SimpleNamespace(id="item-1", type="function_call")),
+        SimpleNamespace(type="response.completed", response=response),
+    ]
+
+    class Responses:
+        def create(self, **_kwargs):
+            async def events():
+                for event in stream_events:
+                    yield event
+            return events()
+
+    class Client:
+        def __init__(self, **_kwargs):
+            self.responses = Responses()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(api, "AsyncOpenAI", Client)
+    config = replace(CONFIG, protocol=api.PROTOCOL_RESPONSES)
+    events = []
+    response = asyncio.run(text_model.request_chat(
+        config, [{"role": "user", "content": "查一下"}], CancelToken(), [],
+        stream=True, on_event=events.append))
+    message = response.choices[0].message
+    assert message.content == "先查"
+    assert message.tool_calls[0].id == "call-1"
+    assert message.tool_calls[0].function.arguments == '{"query":"铜牌"}'
+    assert response.usage.total_tokens == 7
+    assert [event.kind for event in events] == ["request_sent", "text_delta", "tool_call_delta"]
+
+
+def test_responses_stream_without_completed_event_fails(monkeypatch):
+    class Responses:
+        def create(self, **_kwargs):
+            async def events():
+                yield SimpleNamespace(type="response.output_text.delta", delta="未完成")
+            return events()
+
+    class Client:
+        def __init__(self, **_kwargs):
+            self.responses = Responses()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(api, "AsyncOpenAI", Client)
+    config = replace(CONFIG, protocol=api.PROTOCOL_RESPONSES)
+    with pytest.raises(ValueError, match="缺少完成事件"):
+        asyncio.run(text_model.request_chat(
+            config, [{"role": "user", "content": "查一下"}], CancelToken(), [],
+            stream=True))

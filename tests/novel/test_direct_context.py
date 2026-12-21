@@ -61,3 +61,32 @@ def test_direct_generation_rejects_invalid_planner_reply(monkeypatch):
         assert "查阅计划" in str(exc)
     else:
         raise AssertionError("invalid planner output must fail for the caller to fall back")
+
+
+def test_direct_generation_forwards_stream_events_to_planner_and_agent(monkeypatch):
+    book = _book()
+    config = APIConfig("test", "https://test.invalid", "writer", "not-needed", "chat")
+    seen = []
+
+    def planner(config, messages, token, *, progress=None, stream=False, on_event=None):
+        assert stream and on_event
+        seen.append("planner")
+        return text_model.Reply(
+            '{"queries":[]}',
+            RequestRecord(messages, config.provider, config.model, "writer", Usage(), "stop"),
+        )
+
+    def agent(config, context, token, progress, *, policy, stream=False, on_event=None):
+        assert stream and on_event
+        seen.append("agent")
+        trace = DiscussionTrace(context.messages, config.provider, config.model, "[]", "{}",
+                                (DiscussionRound(returned_model="writer", usage=Usage(1, 2, 3),
+                                                 finish_reason="stop", text="成稿"),), 1)
+        return SimpleNamespace(text="成稿", error="", cancelled=False, trace=trace)
+
+    monkeypatch.setattr(direct_context, "staged_retrieval", lambda *_args: [])
+    monkeypatch.setattr(text_model, "complete", planner)
+    monkeypatch.setattr(discussion, "discuss", agent)
+    reply = direct_context.direct_generate(book, "chapters", 1, config, CancelToken(),
+                                           stream=True, on_event=lambda event: None)
+    assert reply.text == "成稿" and seen == ["planner", "agent"]

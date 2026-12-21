@@ -161,11 +161,18 @@ async def _send_stream(config: api.APIConfig, messages: list[dict], token: Cance
                 if getattr(item, "type", "") == "function_call":
                     key = item.id
                     calls[key] = {"id": [getattr(item, "call_id", "")],
-                                  "name": [getattr(item, "name", "")], "arguments": []}
+                                  "name": [getattr(item, "name", "")],
+                                  "arguments": [], "done": False}
             elif kind == "response.function_call_arguments.delta":
-                item = calls.setdefault(event.item_id, {"id": [], "name": [], "arguments": []})
+                item = calls.setdefault(event.item_id, {"id": [], "name": [],
+                                                        "arguments": [], "done": False})
                 item["arguments"].append(event.delta)
                 on_event(StreamEvent("tool_call_delta", index=len(calls) - 1))
+            elif kind == "response.output_item.done":
+                item = getattr(event, "item", None)
+                key = getattr(item, "id", None) or getattr(event, "item_id", None)
+                if key in calls:
+                    calls[key]["done"] = True
             elif kind in ("response.completed", "response.incomplete", "response.failed"):
                 response = getattr(event, "response", None)
                 if kind != "response.completed":
@@ -173,6 +180,8 @@ async def _send_stream(config: api.APIConfig, messages: list[dict], token: Cance
         preview.finish()
         if response is None:
             raise IncompleteStream("Responses API 流式响应缺少完成事件")
+        if any(not call["done"] for call in calls.values()):
+            raise IncompleteStream("Responses API 工具调用缺少完成事件")
         tool_calls = [{"id": c["id"][0], "type": "function",
                        "function": {"name": c["name"][0],
                                      "arguments": "".join(c["arguments"])}}

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections.abc import Callable
@@ -17,6 +18,7 @@ from core.generation import discussion, text_model
 from core.generation.discussion_context import DiscussionContext, DiscussionSnapshot
 from core.generation.discussion_tools import run_tool
 from core.generation.novel import MATERIALS, DiscussionSource, Message, Novel, RequestRecord, Usage
+from core.generation.streaming import EventSink, StreamEvent, ignore_event
 from core.generation.writing import WRITER, build_messages
 
 PLANNER_RULES = """你只负责制定首轮查阅计划，不回答作者的问题。
@@ -76,12 +78,15 @@ def _terms(text: str) -> set[str]:
     return words
 
 
-def staged_retrieval(snapshot: DiscussionSnapshot, queries: list[str], token: CancelToken) -> list[tuple[DiscussionSource, str, str]]:
+def staged_retrieval(snapshot: DiscussionSnapshot, queries: list[str], token: CancelToken,
+                     on_event: EventSink = ignore_event) -> list[tuple[DiscussionSource, str, str]]:
     selected = []
     seen = set()
 
     for query in queries:
         token.raise_if_cancelled()
+        index = len(selected)
+        on_event(StreamEvent("tool_started", tool="search_work", index=index))
         result = run_tool(snapshot, "search_work", {"query": query, "limit": 20}, token)
         if not result.data.get("matches"):
             for term in sorted(_terms(query), key=lambda value: (-len(value), value)):
@@ -89,6 +94,8 @@ def staged_retrieval(snapshot: DiscussionSnapshot, queries: list[str], token: Ca
                     result = run_tool(snapshot, "search_work", {"query": term, "limit": 20}, token)
                     if result.data.get("matches"):
                         break
+        on_event(StreamEvent("tool_completed", tool="search_work", index=index,
+                             search=result.search, executed=True))
         for item, source in zip(result.data.get("matches", []), result.sources):
             key = (source.stage, source.chapter, source.first_line, source.last_line)
             if key not in seen:
@@ -128,7 +135,9 @@ def _trace_reply(config: api.APIConfig, result: discussion.DiscussionResult,
 
 def direct_generate(saved: Novel, stage: str, chapter: int,
                     config: api.APIConfig, token: CancelToken,
-                    progress: Callable[[str], None] | None = None) -> text_model.Reply:
+                    progress: Callable[[str], None] | None = None,
+                    *, stream: bool = False,
+                    on_event: EventSink = ignore_event) -> text_model.Reply:
     """Run planner + retrieval + generation for one saved generation target."""
     legacy = build_messages(saved, stage, chapter)
     task = legacy[-1].content.rsplit("\n\n", 1)[-1]
@@ -144,25 +153,48 @@ def direct_generate(saved: Novel, stage: str, chapter: int,
     current = snapshot.document(stage, snapshot.chapter).location.label
     task = f"【作品参数】\n{snapshot.document('parameters').text}\n\n{task}"
 
-    planned = text_model.complete(
-        config, planner_messages(snapshot, task), token,
-        progress=(lambda state: progress("正在规划查阅材料") if progress else None),
-    )
+    planner = text_model.complete
+    planner_events = lambda event: on_event(event) if event.kind == "request_sent" else None
+    planner_kwargs = {
+        "progress": (lambda state: progress("正在规划查阅材料") if progress else None),
+        "stream": stream,
+        "on_event": planner_events,
+    }
+    try:
+        signature = inspect.signature(planner)
+        if not any(parameter.kind == inspect.Parameter.VAR_KEYWORD
+                   for parameter in signature.parameters.values()):
+            planner_kwargs = {name: value for name, value in planner_kwargs.items()
+                              if name in signature.parameters}
+    except (TypeError, ValueError):
+        pass
+    planned = planner(config, planner_messages(snapshot, task), token, **planner_kwargs)
     if planned.notice:
         raise ValueError(planned.notice)
     queries = parse_queries(planned.text)
-    selected = staged_retrieval(snapshot, queries, token)
+    selected = staged_retrieval(snapshot, queries, token, on_event)
     base = (
         Message("system", WRITER + "\n" + DIRECT_RULES),
         Message("user", f"【当前生成对象】{current}\n\n{legacy[-1].content}\n\n【作品目录】\n{snapshot.directory()}"),
     )
     context = DiscussionContext(snapshot, _append_evidence(base, selected), task, "",
                                 tuple(source for source, _, _ in selected), True)
-    result = discussion.discuss(
-        config, context, token,
-        progress=(lambda state, _fraction: progress(state) if progress else None),
-        policy=discussion.DIRECT_CONTEXT_TOOL_POLICY,
-    )
+    agent = discussion.discuss
+    agent_kwargs = {
+        "progress": (lambda state, _fraction: progress(state) if progress else None),
+        "policy": discussion.DIRECT_CONTEXT_TOOL_POLICY,
+        "on_event": on_event,
+        "stream": stream,
+    }
+    try:
+        signature = inspect.signature(agent)
+        if not any(parameter.kind == inspect.Parameter.VAR_KEYWORD
+                   for parameter in signature.parameters.values()):
+            agent_kwargs = {name: value for name, value in agent_kwargs.items()
+                            if name in signature.parameters}
+    except (TypeError, ValueError):
+        pass
+    result = agent(config, context, token, **agent_kwargs)
     notice = getattr(result, "notice", "")
     if result.error or notice or result.cancelled or not result.text.strip():
         raise ValueError(result.error or notice or "Agent 未返回可用正文")

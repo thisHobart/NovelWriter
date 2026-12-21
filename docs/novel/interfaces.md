@@ -54,11 +54,11 @@ AI 讨论事件中的工具名称使用中文展示名称。内部名称与展�
 | `search_work` | 正在搜索作品内容 |
 | `read_passage` | 正在读取第 3 章正文第 5–9 行 |
 
-工具展示文本由调用参数生成具体材料范围。内部工具名称用于模型协议、参数校验和测试。当前非流式搜索按本次返回的匹配段落计数。跳过重复请求或参数校验失败时，不显示已读到材料。
+工具展示文本由调用参数生成具体材料范围。内部工具名称用于模型协议、参数校验和测试。搜索进度按已扫描材料、命中次数、去重段落和本页返回段落计数。跳过重复请求或参数校验失败时，不显示已读到材料。
 
-### 流式任务事件（设计中）
+### 流式任务事件
 
-拟为 `complete`、`discuss` 和 `continue_with_tools` 增加输出方式 `stream` 和事件回调 `on_event`。协议仍由 `APIConfig.protocol` 决定。关闭流式时沿用[现有回调](#模型协议与过程反馈)。开启时，同一动作只通过事件报告一次。任务的业务返回值仍为 `Reply` 或 `DiscussionResult`。
+`complete`、`discuss` 和 `continue_with_tools` 支持 `stream` 和事件回调 `on_event`。协议仍由 `APIConfig.protocol` 决定。任务的业务返回值仍为 `Reply` 或 `DiscussionResult`。小说工作区默认传入 `stream=True`。
 
 #### 事件与状态
 
