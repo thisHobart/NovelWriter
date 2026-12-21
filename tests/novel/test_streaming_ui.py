@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QTextEdit
 
 from core.common import api_providers as api
 from core.common.cancellation import CancelToken
+from core.generation import direct_context
 from core.generation.novel import MATERIALS, DiscussionTurn, Message
 from core.generation.novel_store import FILENAME, ProjectFile
 from core.generation.streaming import SearchProgress, StreamEvent
@@ -79,6 +80,10 @@ def local(tmp_path, monkeypatch):
 
     app = QApplication.instance() or QApplication([])
     monkeypatch.chdir(tmp_path)
+    # 本文件专门验证流式界面。Agent 上下文链路由 test_direct_context.py 独立覆盖，
+    # 这里让生成入口直接走流式基础请求，避免把两组请求协议混在同一组断言中。
+    monkeypatch.setattr(direct_context, "direct_generate",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("test fallback")))
     app.setStyleSheet(theme.build_qss())
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         url = f"http://127.0.0.1:{server.server_port}/v1"
