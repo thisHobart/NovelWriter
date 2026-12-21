@@ -314,7 +314,9 @@ class RevisionPanel(QWidget):
         if self._tool_summary and text != self._tool_summary:
             lines.append(self._tool_summary)
         self.progress.setText("\n".join(lines))
-        self.progress.setVisible(self._pending is not None and self.access_request is None and bool(lines))
+        # 授权等待期间输入区会被隐藏，但必须保留状态提示，让作者知道
+        # 当前轮次停在授权决策，而不是请求已经结束。
+        self.progress.setVisible(self._pending is not None and bool(lines))
         if self._pending is not None:
             self.scroll.resize_tail(self.messages.count() - 1)
 
