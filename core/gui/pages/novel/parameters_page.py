@@ -32,7 +32,9 @@ def _combo(options: list[str]) -> QComboBox:
     edit.setPlaceholderText("选择预设或直接填写")
     arrow = edit.addAction(icons.icon("chevron", theme.INK_600), QLineEdit.TrailingPosition)
     arrow.setToolTip("展开预设")
-    arrow.triggered.connect(combo.showPopup)
+    # 可编辑框上的 action 不会自动继承 QComboBox 的 enabled 状态。
+    # 生成进行中参数页会被禁用，必须阻止 action 绕过禁用状态打开弹出层。
+    arrow.triggered.connect(lambda: combo.showPopup() if combo.isEnabled() else None)
     return combo
 
 
