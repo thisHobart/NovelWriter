@@ -5,22 +5,29 @@ import re
 
 from PySide6.QtCore import QMimeData, QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import (
-    QFont, QImage, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextOption,
+    QFont,
+    QImage,
+    QTextBlockFormat,
+    QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
+    QTextFormat,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QMenu,
-    QComboBox,
+    QPlainTextEdit,
     QSizePolicy,
+    QStackedWidget,
     QStyle,
     QStyleOptionComboBox,
     QStylePainter,
-    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -230,9 +237,16 @@ class ContentPage(QWidget):
     def __init__(self, stage: str, title: str) -> None:
         super().__init__()
         self.stage = stage
+        self.stream_preview: QPlainTextEdit | None = None
+        self._stream_editing = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
+        self._incomplete = ""
+        self.review_incomplete = secondary_button("查看未完成的回复")
+        self.review_incomplete.hide()
+        self.review_incomplete.clicked.connect(self._review_incomplete)
+        layout.addWidget(self.review_incomplete, 0, Qt.AlignLeft)
         self.chapter = ChapterNavigation() if stage == "chapters" else None
         if self.chapter is not None:
             layout.setContentsMargins(24, 14, 24, 20)
@@ -274,6 +288,57 @@ class ContentPage(QWidget):
         self.source.textChanged.connect(self._source_changed)
         self._preview_stale = False
 
+    def set_incomplete(self, text: str) -> None:
+        self._incomplete = text
+        self.review_incomplete.setVisible(bool(text.strip()))
+
+    def _review_incomplete(self) -> None:
+        dialog = PromptDialog("未完成的回复", "以下内容未写入作品，重新生成前可复制需要的片段。",
+                              (), self, text=self._incomplete)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def append_preview(self, text: str) -> None:
+        """临时预览有独立文档，不触发编辑、目录更新、引用或保存。"""
+        if self.stream_preview is None:
+            self._stream_editing = self.edit_button.isChecked() if self.chapter is None else False
+            preview = self.stream_preview = QPlainTextEdit()
+            preview.setObjectName("NovelProse" if self.chapter is not None else "NovelMaterial")
+            preview.setAccessibleName("生成中，临时预览")
+            preview.setReadOnly(True)
+            preview.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+            if self.chapter is None:
+                self.preview_button.setEnabled(False)
+                self.edit_button.setEnabled(False)
+                self.views.hide()
+            else:
+                self.editor.hide()
+            self.layout().addWidget(preview, 1)
+        preview = self.stream_preview
+        bar = preview.verticalScrollBar()
+        bottom = bar.value() == bar.maximum()
+        cursor = QTextCursor(preview.document())
+        cursor.movePosition(QTextCursor.End)
+        cursor.insertText(text)
+        if bottom:
+            bar.setValue(bar.maximum())
+
+    def clear_preview(self) -> None:
+        if self.stream_preview is None:
+            return
+        self.stream_preview.hide()
+        self.stream_preview.deleteLater()
+        self.stream_preview = None
+        if self.chapter is None:
+            self.preview_button.setEnabled(True)
+            self.edit_button.setEnabled(True)
+            self.edit_button.setChecked(self._stream_editing)
+            self.views.show()
+        else:
+            self.editor.show()
+
     def load_material(self, text: str) -> None:
         """只在载入作品或接收新稿时重置编辑器和撤销记录。"""
         with QSignalBlocker(self.source):
@@ -295,6 +360,8 @@ class ContentPage(QWidget):
             self.source.setFocus()
 
     def selection(self) -> str:
+        if self.stream_preview is not None:
+            return ""
         if self.chapter is None:
             if self.edit_button.isChecked():
                 return self.source.textCursor().selectedText().replace("\u2029", "\n")

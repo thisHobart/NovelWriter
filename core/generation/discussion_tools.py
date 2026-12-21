@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 import re
 from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from operator import itemgetter
 
 from core.common.cancellation import CancelToken
 from core.generation.discussion_context import DiscussionSnapshot
 from core.generation.novel import MATERIALS, SOURCE_LABELS, STAGES, DiscussionSource
+from core.generation.streaming import SearchProgress
 
 MATERIAL_KEYS = ("parameters", *MATERIALS, "prose_style")
 STAGE = {"type": "string", "enum": list(STAGES)}
@@ -99,6 +101,7 @@ def validate_arguments(name: str, args: dict) -> None:
 class ToolResult:
     data: dict
     sources: tuple[DiscussionSource, ...] = ()
+    search: SearchProgress | None = None
 
 
 def tool_action(name: str, args: dict) -> str:
@@ -135,7 +138,8 @@ def _passages(parts: tuple[tuple[DiscussionSource, str], ...]) -> ToolResult:
     )
 
 
-def _search(snapshot: DiscussionSnapshot, args: dict, token: CancelToken) -> ToolResult:
+def _search(snapshot: DiscussionSnapshot, args: dict, token: CancelToken,
+            on_progress: Callable[[SearchProgress], None] | None = None) -> ToolResult:
     query = args["query"]
     pattern = re.compile(re.escape(query), re.IGNORECASE)
     limit, offset = args.get("limit", 20), args.get("offset", 0)
@@ -146,40 +150,53 @@ def _search(snapshot: DiscussionSnapshot, args: dict, token: CancelToken) -> Too
     matches = []
     sources = []
     skipped = 0
+    documents = hits = paragraphs = 0
+
+    def counts() -> SearchProgress:
+        return SearchProgress(documents, hits, paragraphs, len(matches))
     for doc in snapshot.documents:
         token.raise_if_cancelled()
         if (stage is not None and doc.stage != stage) or (chapter is not None and doc.chapter != chapter):
             continue
-        spans = doc.paragraphs()
+        if not doc.text:
+            continue
+        spans = None
         previous = None
         for match in pattern.finditer(doc.text):
             token.raise_if_cancelled()
+            hits += 1
+            if spans is None:
+                spans = doc.paragraphs()
             first = bisect_right(spans, match.start(), key=itemgetter(0)) - 1
             last = bisect_right(spans, match.end() - 1, key=itemgetter(0)) - 1
             start = spans[first][0] if first >= 0 else match.start()
             end = max(match.end(), spans[last][1]) if last >= 0 else match.end()
-            if (start, end) == previous:
-                continue
-            previous = start, end
-            if skipped < offset:
-                skipped += 1
-                continue
-            if len(matches) == limit:
-                return ToolResult({"matches": matches, "next_offset": offset + limit}, tuple(sources))
-            source = doc.source(start, end)
-            matches.append({"source": _source(source), "text": doc.text[start:end].rstrip("\r\n")})
-            sources.append(source)
-    return ToolResult({"matches": matches, "next_offset": None}, tuple(sources))
+            if (start, end) != previous:
+                previous = start, end
+                paragraphs += 1
+                if offset < paragraphs <= offset + limit:
+                    source = doc.source(start, end)
+                    matches.append({"source": _source(source), "text": doc.text[start:end].rstrip("\r\n")})
+                    sources.append(source)
+            if on_progress and hits % 20 == 0:
+                on_progress(counts())
+        documents += 1
+        if on_progress:
+            on_progress(counts())
+    token.raise_if_cancelled()
+    more = offset + limit if paragraphs > offset + limit else None
+    return ToolResult({"matches": matches, "next_offset": more}, tuple(sources), counts())
 
 
-def run_tool(snapshot: DiscussionSnapshot, name: str, args: dict, token: CancelToken) -> ToolResult:
+def run_tool(snapshot: DiscussionSnapshot, name: str, args: dict, token: CancelToken, *,
+             on_progress: Callable[[SearchProgress], None] | None = None) -> ToolResult:
     token.raise_if_cancelled()
     validate_arguments(name, args)
     if name == "get_work_overview":
         current = snapshot.document(snapshot.stage, snapshot.chapter)
         return ToolResult({"current": current.location.label, "directory": snapshot.directory()})
     if name == "search_work":
-        return _search(snapshot, args, token)
+        return _search(snapshot, args, token, on_progress)
     if name == "read_chapter_plan":
         return _passages(snapshot.outline(args["chapter"]))
     stage = "chapters" if name == "read_chapter" else args["stage"]

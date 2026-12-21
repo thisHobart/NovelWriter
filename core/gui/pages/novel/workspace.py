@@ -41,6 +41,7 @@ from core.generation.novel import (
     Novel,
 )
 from core.generation.novel_store import FILENAME, ProjectFile
+from core.generation.streaming import StreamEvent
 from core.generation.writing import (
     CHAPTER_HEADING,
     build_messages,
@@ -54,6 +55,7 @@ from core.gui.pages.novel.discussion_meter import DiscussionMeter
 from core.gui.pages.novel.parameters_page import ParametersPage
 from core.gui.pages.novel.revision_panel import RevisionPanel
 from core.gui.pages.novel.step_rail import StepRail
+from core.gui.pages.novel.stream import StreamRelay, activity_label, phase_label
 from core.gui.task_runner import TaskRunner
 from core.gui.widgets import PageHeader, primary_button, secondary_button
 from core.gui.widgets.status_bar import TaskText
@@ -187,9 +189,11 @@ class NovelWorkspace(QWidget):
             self._restore_model(book.provider)
             for stage in MATERIALS:
                 self.pages[stage].load_material(book.texts[stage])
+                self.pages[stage].set_incomplete("")
             with QSignalBlocker(self.chapter_page.chapter):
                 self.chapter_page.chapter.setValue(1)
             self._show_chapter(1)
+            self.chapter_page.set_incomplete("")
             self._refresh_chapter_catalog()
             if self._pending_access:
                 discussion.resolve_without_tools(self._pending_access.first, cancel=True)
@@ -500,7 +504,7 @@ class NovelWorkspace(QWidget):
                 self._set_material(stage, text)
             return True
 
-        self._request(key, label, messages, show_result)
+        self._request(key, label, messages, show_result, page)
 
     def _quote(self) -> None:
         page = self.stack.currentWidget()
@@ -579,7 +583,7 @@ class NovelWorkspace(QWidget):
 
     def _show_lookup(self, token: CancelToken, outcome: str) -> None:
         if token is self._chat_token and not token.cancelled:
-            self.revision_panel.lookup_finished(outcome)
+            self.revision_panel.set_progress(outcome, tool_complete=True)
 
     def _discuss(self) -> None:
         if self.chat_runner.busy or self._pending_access is not None:
@@ -594,7 +598,7 @@ class NovelWorkspace(QWidget):
             return
         turn = DiscussionTurn(len(panel.session.messages), context.snapshot.stage, context.snapshot.chapter,
                               context.quote, (), context.quote_source)
-        panel.begin_pending(turn)
+        panel.begin_pending(context.question, turn)
         self._start_discussion(config, context, turn)
 
     def _decide_access(self, request: object, decision: str) -> None:
@@ -620,13 +624,33 @@ class NovelWorkspace(QWidget):
         panel = self.revision_panel
         token = self._chat_token = CancelToken()
 
+        phase = {"text": "正在思考中…"}
+
+        def update(event: StreamEvent) -> None:
+            label = activity_label(event)
+            if event.kind == "text_delta":
+                panel.append_pending_text(event.text)
+            elif event.kind == "tool_started":
+                panel.reset_pending_text()
+            if event.kind in ("request_sent", "tool_started", "tool_completed", "tool_call_delta"):
+                panel.set_progress(label, tool_complete=event.kind == "tool_completed")
+            if label:
+                phase["text"] = label
+                self.status.render_task()
+
+        relay = StreamRelay(self, token, update)
+        stream = True
+
         def lookup(outcome: str) -> None:
             self._lookup_finished.emit(token, outcome)
 
         def work(report: Callable[[str, float], None]) -> discussion.DiscussionResult:
             if first is not None:
-                return discussion.continue_with_tools(config, first, token, report, on_lookup=lookup)
-            return discussion.discuss(config, context, token, report, on_lookup=lookup)
+                return discussion.continue_with_tools(config, first, token, report,
+                                                      on_lookup=lookup, on_event=relay.push,
+                                                      stream=stream)
+            return discussion.discuss(config, context, token, report, on_lookup=lookup,
+                                      on_event=relay.push, stream=stream)
 
         def accept(result: discussion.DiscussionResult) -> None:
             if token.cancelled and not result.cancelled:
@@ -636,13 +660,13 @@ class NovelWorkspace(QWidget):
             self._receive_discussion(result, turn, counted_rounds=1 if first else 0)
 
         def interrupted() -> None:
-            prefix = panel.pending_reply.content + "\n\n" if panel.pending_reply else ""
             if token.cancelled:
-                panel.finish_pending(prefix + "已停止等待，远端可能仍在处理。", status="已停止等待")
+                panel.abort_pending(keep_limited=False)
             else:
-                panel.finish_pending(prefix + "请求失败，请检查模型服务后重新发送。", status="请求失败")
+                panel.abort_pending(keep_limited=False)
 
         def done() -> None:
+            relay.close()
             self._chat_token = None
             self.status.remove_task("chat", token)
             self.discussion_meter.set_usage(self.book.total_tokens, self.book.missing_usage)
@@ -652,7 +676,7 @@ class NovelWorkspace(QWidget):
         self.chat_runner.run(work, pass_progress=True, cancel_token=token, on_success=accept,
                              on_error=lambda _: interrupted(), on_cancelled=interrupted, on_done=done)
         self.status.start_task("chat", token, lambda: TaskText(
-            "AI 讨论", location=self._location(), stopping=token.cancelled))
+            "AI 讨论", location=self._location(), stopping=token.cancelled, state=phase["text"]))
 
     def _receive_discussion(self, result: discussion.DiscussionResult, turn: DiscussionTurn,
                             *, counted_rounds: int) -> None:
@@ -665,18 +689,19 @@ class NovelWorkspace(QWidget):
             return
         prefix = panel.pending_reply.content + "\n\n" if panel.pending_reply else ""
         if result.cancelled:
-            if result.trace.access and result.trace.access.decision == "cancelled":
-                panel.finish_pending("已取消本轮讨论，未查阅其他材料。", status="已取消")
-            else:
-                panel.finish_pending(prefix + "已停止等待，远端可能仍在处理。", status="已停止等待")
+            panel.abort_pending(keep_limited=False)
         elif result.error:
-            panel.finish_pending(prefix + "请求失败：" + result.error, status="请求失败")
+            panel.abort_pending(keep_limited=False)
         elif result.notice:
-            panel.finish_pending(result.text or prefix + result.notice, turn,
-                                 status=result.notice if result.text else "请检查回复")
+            incomplete = result.trace.rounds and result.trace.rounds[-1].finish_reason in (
+                "length", "content_filter")
+            if incomplete:
+                panel.abort_pending(keep_limited=False)
+            else:
+                panel.finish_pending(result.text or prefix + result.notice, turn)
         else:
             limited = result.trace.access and result.trace.access.decision == "declined"
-            panel.finish_pending(result.text, turn, status="仅依据现有资料回答" if limited else "回复完成")
+            panel.finish_pending(result.text, turn)
 
     def _writing_progress(self, text: str, _fraction: float) -> None:
         if self._writing_token is None or self._writing_token.cancelled:
@@ -687,7 +712,7 @@ class NovelWorkspace(QWidget):
             self.status.render_task()
 
     def _request(self, key: str, label: str, messages: tuple[Message, ...],
-                 accept: Callable[[str], bool]) -> None:
+                 accept: Callable[[str], bool], page: ContentPage) -> None:
         try:
             config = api.get_config(self.selected_model())
         except (OSError, ValueError) as exc:
@@ -696,12 +721,28 @@ class NovelWorkspace(QWidget):
 
         token = self._writing_token = CancelToken()
         self.problem.hide()
+        stream = True
+        phase = {"text": f"{label} · 正在发送请求"}
+
+        def update(event: StreamEvent) -> None:
+            text = phase_label(event)
+            if event.kind == "text_delta":
+                page.append_preview(event.text)
+            if text:
+                phase["text"] = f"{label} · {text}"
+                self.status.set_summary(phase["text"])
+                self.status.render_task()
+
+        relay = StreamRelay(self, token, update)
 
         def generate(report: Callable[[str, float], None]) -> text_model.Reply:
             return text_model.complete(config, messages, token,
-                                       progress=lambda state: report(f"{label} · {state}", -1))
+                                       progress=lambda state: report(f"{label} · {state}", -1),
+                                       stream=stream, on_event=relay.push)
 
         def finish(title: str, reason: str = "") -> None:
+            relay.close()
+            page.clear_preview()
             self._writing_token = None
             self._writing_state = ""
             self.status.remove_task("writing", token)
@@ -710,6 +751,8 @@ class NovelWorkspace(QWidget):
                 self.problem.setText(f"{label} · {reason}")
                 self.problem.show()
             self._system_result(title, reason, error=bool(reason))
+            self._sync_controls()
+            QTimer.singleShot(0, self, self._sync_controls)
 
         def cancelled() -> None:
             finish("已停止等待", "远端可能仍在处理，当前内容未改动")
@@ -729,6 +772,7 @@ class NovelWorkspace(QWidget):
             if not reply.text.strip() or not accept(reply.text):
                 finish(f"{label} · 未返回有效内容", reply.notice or "模型未返回可用正文")
             elif reply.notice:
+                page.set_incomplete(reply.text)
                 finish(f"{label} · 内容可能不完整", reply.notice)
             else:
                 finish(f"{label}已生成 · 未保存")

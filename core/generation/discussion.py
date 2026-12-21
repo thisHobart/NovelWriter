@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -26,6 +27,8 @@ from core.generation.novel import (
     Message,
     ToolExchange,
 )
+from core.generation.streaming import EventSink, StreamEvent, ignore_event
+from core.generation.streaming import SearchProgress
 from core.generation.writing import display_messages
 
 MAX_TOOL_ROUNDS = 8
@@ -47,6 +50,21 @@ DIRECT_CONTEXT_TOOL_POLICY = ToolCallPolicy("direct_context")
 
 def _json(data: object, *, indent: int | None = None) -> str:
     return json.dumps(data, ensure_ascii=False, indent=indent)
+
+
+def _callbacks(callback: Callable | None, progress: Callable[[str, float], None] | None,
+               on_event: EventSink | None) -> tuple[Callable[[str, float], None], EventSink]:
+    """兼容旧版第四个参数是进度回调，以及流式版第四个参数是事件回调。"""
+    if callback is not None:
+        try:
+            inspect.signature(callback).bind(None, None)
+        except (TypeError, ValueError):
+            if on_event is None:
+                on_event = callback  # type: ignore[assignment]
+        else:
+            if progress is None:
+                progress = callback  # type: ignore[assignment]
+    return progress or (lambda *_: None), on_event or ignore_event
 
 
 def _assistant(reply: DiscussionRound) -> dict:
@@ -88,10 +106,11 @@ def _calls(message: object, previous_ids: set[str], clean: Callable[[str], str],
 def _lookup(
     call: ToolExchange, context: DiscussionContext, token: CancelToken,
     seen: set[tuple[str, str]], progress: Callable[[str, float], None],
-) -> tuple[ToolExchange, tuple[DiscussionSource, ...], str]:
+    on_event: EventSink = ignore_event, index: int = 0,
+) -> tuple[ToolExchange, tuple[DiscussionSource, ...], str, SearchProgress | None]:
     """工具原文留给模型。进度只报告本地确认的动作和结果。"""
-    def skipped(error: str, status: str) -> tuple[ToolExchange, tuple[DiscussionSource, ...], str]:
-        return replace(call, result=_json({"error": error})), (), status
+    def skipped(error: str, status: str):
+        return replace(call, result=_json({"error": error})), (), status, None
 
     duplicate = "重复查阅，当前快照未改变，请使用此前的结果"
     try:
@@ -114,14 +133,23 @@ def _lookup(
 
     progress(f"正在{action}…", -1)
     try:
-        data = run_tool(context.snapshot, call.name, args, token)
+        on_progress = None
+        if call.name == "search_work" and on_event is not ignore_event:
+            on_progress = lambda counts: on_event(StreamEvent(
+                "tool_progress", tool=call.name, index=index, search=counts))
+        data = run_tool(context.snapshot, call.name, args, token, on_progress=on_progress)
     except ValueError as exc:
         return skipped(str(exc), action + "未成功")
     outcome = "已" + action
     if call.name == "search_work":
-        count = len(data.sources)
-        outcome += f" · 找到 {count} 处" if count else " · 未找到匹配内容"
-    return replace(call, result=_json(data.data), executed=True), data.sources, outcome
+        count = data.search.paragraphs if data.search else len(data.sources)
+        if data.search and on_event is not ignore_event:
+            outcome = (f"已搜索 {data.search.documents} 份材料，找到 {count} 个匹配段落"
+                       + (f"，本页返回 {data.search.returned} 段"
+                          if data.search.returned != count else ""))
+        else:
+            outcome += f" · 找到 {count} 处" if count else " · 未找到匹配内容"
+    return replace(call, result=_json(data.data), executed=True), data.sources, outcome, data.search
 
 
 @dataclass(frozen=True)
@@ -137,7 +165,8 @@ class DiscussionResult:
 
 async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelToken,
                progress: Callable[[str, float], None], policy: ToolCallPolicy,
-               on_lookup: Callable[[str], None]) -> DiscussionResult:
+               on_lookup: Callable[[str], None], on_event: EventSink = ignore_event,
+               stream: bool = False) -> DiscussionResult:
     max_rounds = policy.max_rounds if policy.max_rounds is not None else MAX_TOOL_ROUNDS
     max_calls_per_round = (policy.max_calls_per_round if policy.max_calls_per_round is not None
                            else MAX_CALLS_PER_ROUND)
@@ -170,7 +199,9 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
             else:
                 progress("正在结合查阅结果继续思考…", -1)
             attempted += 1
-            response = await text_model.request_chat(config, messages, token, specs)
+            response = await text_model.request_chat(config, messages, token, specs,
+                                                     stream=stream, on_event=on_event,
+                                                     hide_preview=context.historical_quote is not None)
             choices = getattr(response, "choices", None)
             choice = choices[0] if isinstance(choices, list) and choices else None
             message = getattr(choice, "message", None)
@@ -231,11 +262,15 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
             before = len(seen)
             for index, call in enumerate(calls):
                 token.raise_if_cancelled()
-                completed, locations, outcome = _lookup(call, context, token, seen, progress)
+                on_event(StreamEvent("tool_started", tool=call.name, index=index))
+                completed, locations, outcome, search = _lookup(call, context, token, seen,
+                                                               progress, on_event, index)
                 sources.update(dict.fromkeys(locations))
                 completed_calls[index] = completed
                 rounds[-1] = replace(reply, calls=tuple(completed_calls))
                 on_lookup(outcome)
+                on_event(StreamEvent("tool_completed", tool=call.name, index=index,
+                                     search=search, executed=completed.executed))
                 if policy == DIRECT_CONTEXT_TOOL_POLICY and not completed.executed:
                     raise ValueError(outcome)
             if len(seen) == before:
@@ -255,12 +290,37 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
 
 
 def discuss(config: api.APIConfig, context: DiscussionContext, token: CancelToken,
-            progress: Callable[[str, float], None] = lambda *_: None,
+            callback: Callable | None = None,
             *, policy: ToolCallPolicy = DISCUSSION_TOOL_POLICY,
-            on_lookup: Callable[[str], None] = lambda _: None) -> DiscussionResult:
+            on_lookup: Callable[[str], None] = lambda _: None,
+            on_event: EventSink | None = None,
+            progress: Callable[[str, float], None] | None = None,
+            stream: bool = False) -> DiscussionResult:
     if not context.question.strip():
         raise ValueError("请先输入要讨论的问题")
-    return asyncio.run(_run(config, context, token, progress, policy, on_lookup))
+    event_callback = callback is not None
+    if callback is not None:
+        try:
+            event_callback = len(inspect.signature(callback).parameters) == 1
+        except (TypeError, ValueError):
+            pass
+    progress, on_event = _callbacks(callback, progress, on_event)
+    stream = stream or event_callback
+    if stream: on_event(StreamEvent("stream_started"))
+    try:
+        result = asyncio.run(_run(config, context, token, progress, policy, on_lookup,
+                                  on_event, stream))
+    except GenerationCancelled:
+        if stream: on_event(StreamEvent("stream_cancelled"))
+        raise
+    except Exception:
+        if stream: on_event(StreamEvent("stream_failed"))
+        raise
+    if stream:
+        on_event(StreamEvent("stream_cancelled" if result.cancelled else
+                             "stream_failed" if result.error or result.notice else
+                             "stream_completed"))
+    return result
 
 
 def resolve_without_tools(first: DiscussionResult, *, cancel: bool) -> DiscussionResult:
@@ -284,15 +344,19 @@ def context_with_permission(context: DiscussionContext) -> DiscussionContext:
 
 def continue_with_tools(
     config: api.APIConfig, first: DiscussionResult, token: CancelToken,
-    progress: Callable[[str, float], None] = lambda *_: None,
+    callback: Callable | None = None,
     *, on_lookup: Callable[[str], None] = lambda _: None,
+    on_event: EventSink | None = None,
+    progress: Callable[[str, float], None] | None = None,
+    stream: bool = False,
 ) -> DiscussionResult:
     """仅在作者允许后调用。复用原始材料、引用和历史，不重读编辑区或加入临时答复。"""
     if (first.access_request is None or config.provider != first.trace.provider
             or config.model != first.trace.model):
         raise ValueError("查阅申请与本轮讨论不符")
     granted = context_with_permission(first.access_request.take_context())
-    result = discuss(config, granted, token, progress, on_lookup=on_lookup)
+    result = discuss(config, granted, token, callback, on_lookup=on_lookup,
+                     on_event=on_event, progress=progress, stream=stream)
     trace = replace(first.trace, rounds=first.trace.rounds + result.trace.rounds,
                     attempted=first.trace.attempted + result.trace.attempted,
                     access=DiscussionAccess("allowed", granted.messages[0].content, result.trace.tools))
