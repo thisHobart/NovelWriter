@@ -18,7 +18,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox, QPushButton, QToolTip
 
 from core.common import api_providers as api
-from core.generation import discussion, novel_store, text_model
+from core.generation import direct_context, discussion, novel_store, text_model
 from core.generation.discussion_tools import tool_specs
 from core.generation.novel import MATERIALS, STAGES, DiscussionSource, DiscussionTurn, Message
 from core.generation.novel_store import FILENAME, ProjectFile
@@ -75,6 +75,8 @@ def server(monkeypatch):
 def workspace(tmp_path, monkeypatch, server):
     app = QApplication.instance() or QApplication([])
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(direct_context, "direct_generate",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("test fallback")))
     monkeypatch.setattr(QMessageBox, "question", lambda *_: pytest.fail("unexpected question"))
     app.setStyleSheet(theme.build_qss())
     window = MainWindow()

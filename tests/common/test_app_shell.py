@@ -30,6 +30,7 @@ def app():
 @pytest.fixture
 def window(app, tmp_path, monkeypatch):
     from core.common import api_providers as api
+    from core.generation import direct_context
     from core.gui.pages.image_creation import workspace as image_module
 
     ini = str(tmp_path / "workbench.ini")
@@ -40,6 +41,8 @@ def window(app, tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *_: pytest.fail("unexpected question box"))
     monkeypatch.setattr(api, "get_config", lambda provider: api.APIConfig(
         provider, "https://example.invalid/v1", "writer", "test", "chat"))
+    monkeypatch.setattr(direct_context, "direct_generate",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("test fallback")))
     window = MainWindow()
     assert novel(window).new_project(tmp_path / "novel")
     yield window
