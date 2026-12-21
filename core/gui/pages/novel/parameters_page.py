@@ -1,7 +1,7 @@
 """手填作品参数。预设可改写，不联动覆盖作者已经填写的内容。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,8 +21,24 @@ from core.gui import icons, theme
 from core.gui.widgets import Card, LabeledRow, VScrollArea, hint_label, secondary_button
 
 
+class _PresetComboBox(QComboBox):
+    """Editable preset selector with one owner for popup lifecycle."""
+
+    def showPopup(self) -> None:
+        # QComboBox.showPopup() can still open a view when the effective
+        # enabled state comes from a disabled parent widget.
+        if not self.isEnabled():
+            return
+        super().showPopup()
+
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() == QEvent.Type.EnabledChange and not self.isEnabled():
+            self.hidePopup()
+        super().changeEvent(event)
+
+
 def _combo(options: list[str]) -> QComboBox:
-    combo = QComboBox()
+    combo = _PresetComboBox()
     combo.setEditable(True)
     combo.setInsertPolicy(QComboBox.NoInsert)
     combo.addItems(options)
@@ -32,9 +48,7 @@ def _combo(options: list[str]) -> QComboBox:
     edit.setPlaceholderText("选择预设或直接填写")
     arrow = edit.addAction(icons.icon("chevron", theme.INK_600), QLineEdit.TrailingPosition)
     arrow.setToolTip("展开预设")
-    # 可编辑框上的 action 不会自动继承 QComboBox 的 enabled 状态。
-    # 生成进行中参数页会被禁用，必须阻止 action 绕过禁用状态打开弹出层。
-    arrow.triggered.connect(lambda: combo.showPopup() if combo.isEnabled() else None)
+    arrow.triggered.connect(combo.showPopup)
     return combo
 
 
