@@ -207,6 +207,7 @@ class RevisionPanel(QWidget):
         self._bubble: _Message | None = None
         self._ai_label: QLabel | None = None
         self._tool_summary = ""
+        self._lookups: list[str] = []
         self.sessions = [Conversation()]
         self.session = self.sessions[0]
         layout = QVBoxLayout(self)
@@ -238,6 +239,7 @@ class RevisionPanel(QWidget):
         self.messages = self.scroll.messages
         layout.addWidget(self.scroll, 1)
         self.progress = _label("", "Secondary")
+        self.progress.setObjectName("NovelLookup")
         self.progress.hide()
         self.progress.setParent(self.scroll.widget())
 
@@ -297,6 +299,7 @@ class RevisionPanel(QWidget):
     def set_sessions(self, sessions: list[Conversation]) -> None:
         self._pending = self._bubble = None
         self._tool_summary = ""
+        self._lookups.clear()
         self.access_request = None
         self.sessions = sessions
         self.session = sessions[0]
@@ -311,12 +314,20 @@ class RevisionPanel(QWidget):
             # 本地工具常在同一次重绘前完成，保留最近一条结果到本次回复结束。
             self._tool_summary = text
         lines = [f"AI · {text}"] if text else []
+        if self._lookups:
+            lines.extend(self._lookups[-3:])
         if self._tool_summary and text != self._tool_summary:
             lines.append(self._tool_summary)
         self.progress.setText("\n".join(lines))
-        self.progress.setVisible(self._bubble is not None and bool(lines))
-        if self._bubble is not None:
+        self.progress.setVisible(self._pending is not None and self.access_request is None and bool(lines))
+        if self._pending is not None:
             self.scroll.resize_tail(self.messages.count() - 1)
+
+    def lookup_finished(self, outcome: str) -> None:
+        if self._pending is None:
+            return
+        self._lookups.append(outcome)
+        self.set_progress("已收到查阅结果，继续思考…")
 
     def reset_pending_text(self) -> None:
         """工具轮次的前言只在该轮显示，不能接到下一次响应上。"""
@@ -392,10 +403,15 @@ class RevisionPanel(QWidget):
         self._render()
         self.changed.emit()
 
-    def begin_pending(self, question: str, turn: DiscussionTurn) -> None:
+    def begin_pending(self, question: str | DiscussionTurn, turn: DiscussionTurn | None = None) -> None:
         # 用输入草稿保留问题和引用。气泡和工具活动不进入会话、预览和作品文件。
         if self._pending is not None:
             return
+        if turn is None:
+            if not isinstance(question, DiscussionTurn):
+                raise TypeError("begin_pending 需要问题和讨论位置")
+            turn = question
+            question = self.session.draft
         if not self.session.messages:
             self._remove_tail(0)
         self._pending = _Pending(question, turn, self.messages.count())
@@ -410,6 +426,7 @@ class RevisionPanel(QWidget):
         self._pending.turn = turn
         self._pending.limited = request.limited_answer
         self._draw_pending(latest=True)
+        self.set_progress("等待你决定是否允许本轮查阅")
         self.changed.emit()
 
     def clear_access(self) -> None:
@@ -453,7 +470,9 @@ class RevisionPanel(QWidget):
         self._pending = None
         self.access_request = None
         self._tool_summary = ""
+        self._lookups.clear()
         self.progress.clear()
+        self.progress.hide()
         self._sync_inputs()
         if committed:
             self._add_messages(len(self.session.messages) - 2)

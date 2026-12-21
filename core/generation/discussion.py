@@ -27,8 +27,7 @@ from core.generation.novel import (
     Message,
     ToolExchange,
 )
-from core.generation.streaming import EventSink, StreamEvent, ignore_event
-from core.generation.streaming import SearchProgress
+from core.generation.streaming import EventSink, SearchProgress, StreamEvent, ignore_event
 from core.generation.writing import display_messages
 
 MAX_TOOL_ROUNDS = 8
@@ -65,6 +64,18 @@ def _callbacks(callback: Callable | None, progress: Callable[[str, float], None]
             if progress is None:
                 progress = callback  # type: ignore[assignment]
     return progress or (lambda *_: None), on_event or ignore_event
+
+
+def _keyword_arguments(function: Callable, values: dict[str, object]) -> dict[str, object]:
+    """只向旧版或测试替身支持的调用签名传递新增参数。"""
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return values
+    if any(parameter.kind == inspect.Parameter.VAR_KEYWORD
+           for parameter in signature.parameters.values()):
+        return values
+    return {name: value for name, value in values.items() if name in signature.parameters}
 
 
 def _assistant(reply: DiscussionRound) -> dict:
@@ -109,7 +120,7 @@ def _lookup(
     on_event: EventSink = ignore_event, index: int = 0,
 ) -> tuple[ToolExchange, tuple[DiscussionSource, ...], str, SearchProgress | None]:
     """工具原文留给模型。进度只报告本地确认的动作和结果。"""
-    def skipped(error: str, status: str):
+    def skipped(error: str, status: str) -> tuple[ToolExchange, tuple[DiscussionSource, ...], str, None]:
         return replace(call, result=_json({"error": error})), (), status, None
 
     duplicate = "重复查阅，当前快照未改变，请使用此前的结果"
@@ -137,7 +148,8 @@ def _lookup(
         if call.name == "search_work" and on_event is not ignore_event:
             on_progress = lambda counts: on_event(StreamEvent(
                 "tool_progress", tool=call.name, index=index, search=counts))
-        data = run_tool(context.snapshot, call.name, args, token, on_progress=on_progress)
+        data = run_tool(context.snapshot, call.name, args, token,
+                        **_keyword_arguments(run_tool, {"on_progress": on_progress}))
     except ValueError as exc:
         return skipped(str(exc), action + "未成功")
     outcome = "已" + action
@@ -199,9 +211,15 @@ async def _run(config: api.APIConfig, context: DiscussionContext, token: CancelT
             else:
                 progress("正在结合查阅结果继续思考…", -1)
             attempted += 1
-            response = await text_model.request_chat(config, messages, token, specs,
-                                                     stream=stream, on_event=on_event,
-                                                     hide_preview=context.historical_quote is not None)
+            requester = text_model.request_chat
+            response = await requester(
+                config, messages, token, specs,
+                **_keyword_arguments(requester, {
+                    "stream": stream,
+                    "on_event": on_event,
+                    "hide_preview": context.historical_quote is not None,
+                }),
+            )
             choices = getattr(response, "choices", None)
             choice = choices[0] if isinstance(choices, list) and choices else None
             message = getattr(choice, "message", None)

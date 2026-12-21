@@ -1,6 +1,7 @@
 """手动选择阶段和章节，显式生成、讨论、保存。"""
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections.abc import Callable
@@ -68,6 +69,18 @@ SUBTITLES = {
     "scenes": "依据已有设定、人物和故事结构",
     "chapters": "依据上游材料、场景规划和前文",
 }
+
+
+def _supported_keywords(function: Callable, values: dict[str, object]) -> dict[str, object]:
+    """兼容仍使用旧签名的集成调用方和测试替身。"""
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return values
+    if any(parameter.kind == inspect.Parameter.VAR_KEYWORD
+           for parameter in signature.parameters.values()):
+        return values
+    return {name: value for name, value in values.items() if name in signature.parameters}
 
 
 @dataclass(frozen=True)
@@ -365,6 +378,13 @@ class NovelWorkspace(QWidget):
         return True
 
     def save(self) -> bool:
+        original_conversations = self.book.conversations
+        saved_conversations = list(self.revision_panel.sessions)
+        if self.revision_panel._pending is not None:
+            current = self.revision_panel.session_for_save()
+            index = saved_conversations.index(self.revision_panel.session)
+            saved_conversations[index] = current
+            self.book.conversations = saved_conversations
         try:
             project = self.project
             if project is None:
@@ -374,6 +394,7 @@ class NovelWorkspace(QWidget):
                 project = ProjectFile.new(directory)
             project.save(self.book)
         except (OSError, ValueError) as exc:
+            self.book.conversations = original_conversations
             self._error("保存失败", str(exc))
             return False
         self.project = project
@@ -583,7 +604,7 @@ class NovelWorkspace(QWidget):
 
     def _show_lookup(self, token: CancelToken, outcome: str) -> None:
         if token is self._chat_token and not token.cancelled:
-            self.revision_panel.set_progress(outcome, tool_complete=True)
+            self.revision_panel.lookup_finished(outcome)
 
     def _discuss(self) -> None:
         if self.chat_runner.busy or self._pending_access is not None:
@@ -645,12 +666,15 @@ class NovelWorkspace(QWidget):
             self._lookup_finished.emit(token, outcome)
 
         def work(report: Callable[[str, float], None]) -> discussion.DiscussionResult:
+            kwargs = _supported_keywords(discussion.continue_with_tools if first is not None
+                                         else discussion.discuss, {
+                "on_lookup": lookup,
+                "on_event": relay.push,
+                "stream": stream,
+            })
             if first is not None:
-                return discussion.continue_with_tools(config, first, token, report,
-                                                      on_lookup=lookup, on_event=relay.push,
-                                                      stream=stream)
-            return discussion.discuss(config, context, token, report, on_lookup=lookup,
-                                      on_event=relay.push, stream=stream)
+                return discussion.continue_with_tools(config, first, token, report, **kwargs)
+            return discussion.discuss(config, context, token, report, **kwargs)
 
         def accept(result: discussion.DiscussionResult) -> None:
             if token.cancelled and not result.cancelled:
@@ -661,9 +685,9 @@ class NovelWorkspace(QWidget):
 
         def interrupted() -> None:
             if token.cancelled:
-                panel.abort_pending(keep_limited=False)
+                panel.abort_pending(keep_limited=True)
             else:
-                panel.abort_pending(keep_limited=False)
+                panel.abort_pending(keep_limited=True)
 
         def done() -> None:
             relay.close()
@@ -689,9 +713,9 @@ class NovelWorkspace(QWidget):
             return
         prefix = panel.pending_reply.content + "\n\n" if panel.pending_reply else ""
         if result.cancelled:
-            panel.abort_pending(keep_limited=False)
+            panel.abort_pending(keep_limited=True)
         elif result.error:
-            panel.abort_pending(keep_limited=False)
+            panel.abort_pending(keep_limited=True)
         elif result.notice:
             incomplete = result.trace.rounds and result.trace.rounds[-1].finish_reason in (
                 "length", "content_filter")
@@ -700,8 +724,9 @@ class NovelWorkspace(QWidget):
             else:
                 panel.finish_pending(result.text or prefix + result.notice, turn)
         else:
-            limited = result.trace.access and result.trace.access.decision == "declined"
             panel.finish_pending(result.text, turn)
+        # 保存等待授权期间的有限答复时，作品中的会话是独立快照。任务结束后回到界面会话。
+        self.book.conversations = panel.sessions
 
     def _writing_progress(self, text: str, _fraction: float) -> None:
         if self._writing_token is None or self._writing_token.cancelled:
@@ -736,9 +761,13 @@ class NovelWorkspace(QWidget):
         relay = StreamRelay(self, token, update)
 
         def generate(report: Callable[[str, float], None]) -> text_model.Reply:
-            return text_model.complete(config, messages, token,
-                                       progress=lambda state: report(f"{label} · {state}", -1),
-                                       stream=stream, on_event=relay.push)
+            complete = text_model.complete
+            kwargs = _supported_keywords(complete, {
+                "progress": lambda state: report(f"{label} · {state}", -1),
+                "stream": stream,
+                "on_event": relay.push,
+            })
+            return complete(config, messages, token, **kwargs)
 
         def finish(title: str, reason: str = "") -> None:
             relay.close()
@@ -769,11 +798,13 @@ class NovelWorkspace(QWidget):
                 cancelled()
                 return
             self.book.record(key, reply.request)
-            if not reply.text.strip() or not accept(reply.text):
+            if not reply.text.strip():
                 finish(f"{label} · 未返回有效内容", reply.notice or "模型未返回可用正文")
             elif reply.notice:
                 page.set_incomplete(reply.text)
                 finish(f"{label} · 内容可能不完整", reply.notice)
+            elif not accept(reply.text):
+                finish(f"{label} · 未返回有效内容", "模型未返回可用正文")
             else:
                 finish(f"{label}已生成 · 未保存")
 
