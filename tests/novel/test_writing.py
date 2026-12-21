@@ -3,7 +3,10 @@ import pytest
 
 from core.generation.novel import DEFAULT_PROSE_STYLE, MATERIALS, STAGES, Novel
 from core.generation.writing import (
+    CHARACTER_DESIGN_INSTRUCTION,
     DIRECT_CONTENT_RULES,
+    SCENE_PLANNING_INSTRUCTION,
+    STORY_STRUCTURE_INSTRUCTION,
     WORLD_SETTING_INSTRUCTION,
     build_messages,
     chapter_plan,
@@ -50,6 +53,18 @@ def test_world_prompt_is_story_driven_and_shared_expression_rules_apply(book):
     message = build_messages(book, "world")[1].content
     assert WORLD_SETTING_INSTRUCTION in message
     assert all(term in message for term in ("故事前提", "关键限制", "冲突来源", "故事用途"))
+    assert DIRECT_CONTENT_RULES in message
+
+
+@pytest.mark.parametrize(("stage", "instruction", "terms"), [
+    ("characters", CHARACTER_DESIGN_INSTRUCTION, ("目标", "阻力", "关键关系", "代价")),
+    ("structure", STORY_STRUCTURE_INSTRUCTION, ("因果链", "关键选择", "中段转折", "结局后果")),
+    ("scenes", SCENE_PLANNING_INSTRUCTION, ("场景目标", "当前阻力", "转折", "下一场")),
+])
+def test_design_stage_prompts_have_distinct_story_contracts(book, stage, instruction, terms):
+    message = build_messages(book, stage)[1].content
+    assert instruction in message
+    assert all(term in message for term in terms)
     assert DIRECT_CONTENT_RULES in message
 
 
