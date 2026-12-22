@@ -44,7 +44,7 @@ def test_direct_generation_lets_agent_choose_tools(monkeypatch):
     assert "chapters" in calls[0][1][0].content or "只读工具" in calls[0][1][-1].content
 
 
-def test_direct_generation_does_not_need_planner_reply(monkeypatch):
+def test_direct_generation_runs_without_a_separate_planner(monkeypatch):
     book = _book()
     config = APIConfig("test", "https://test.invalid", "writer", "not-needed", "chat")
 

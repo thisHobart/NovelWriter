@@ -294,9 +294,9 @@ P0 已接入正式右侧讨论，P1 没有进入产品路径。正式回归覆�
 
 #### 3.4 直接生成实验与 0.3.x 回归
 
-[直接生成上下文](../../core/generation/direct_context.py)提供正式的分阶段检索和生成 Agent Loop。实验性材料规划仍保留在 [planned_context.py](../../tools/novel_context_eval/planned_context.py) 供对照复现。
+[直接生成上下文](../../core/generation/direct_context.py)提供正式的阶段上下文和生成 Agent Loop。早期的实验性材料规划仍保留在 [planned_context.py](../../tools/novel_context_eval/planned_context.py) 供历史对照复现，不属于正式入口。
 
-0.3.0 正式入口先发送目录规划请求，再发送带首轮原文和只读工具的生成请求。规划、搜索或工具调用失败时回退到 [build_messages](../../core/generation/writing.py)。实际使用时核对查阅词、程序取回的原文及位置、最终输入、成稿、请求次数与用量。工具失败、证据不足、取消和截断分别记录，回退结果仍保留原有错误反馈。
+0.3.0 正式入口直接启动 Agent。材料不足时由 Agent 发起受限工具调用，程序取回真实原文及位置后继续生成。Agent 或工具调用失败时回退到 [build_messages](../../core/generation/writing.py)。实际使用时核对工具调用、程序取回的原文及位置、最终输入、成稿、请求次数与用量。工具失败、证据不足、取消和截断分别记录，回退结果仍保留原有错误反馈。
 
 0.3.x 回归重点包括 [Markdown 选区复制](../../tests/novel/test_ui_smoke.py)。复跑下列用例，再核对材料保存重开和正文纯文本粘贴。历史通过数只反映当次运行。
 

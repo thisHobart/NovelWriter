@@ -23,7 +23,7 @@
 | 调用 | 约定 |
 |---|---|
 | `build_messages(book, stage, chapter=1)` | 输入已保存的 `Novel`，返回 `tuple[Message, ...]`。按系统消息、用户消息的顺序组织完整输入。缺项抛出含页面名称或章号的 `ValueError` |
-| `direct_generate(saved, stage, chapter, config, token, progress=None)` | 先用作品目录请求首轮查阅词，再由程序读取发送时快照的原文，调用带只读工具的 Agent 生成成稿。规划或查阅失败由工作区回退 `build_messages`。不携带讨论历史 |
+| `direct_generate(saved, stage, chapter, config, token, progress=None, *, stream=False, on_event=...)` | 直接启动带阶段范围和只读工具的 Agent。Agent 按需查阅，程序从发送时快照读取原文并回传来源。Agent 或查阅失败由工作区回退 `build_messages`。不携带讨论历史 |
 | `chapter_plan(text, chapter)` | 识别行首「第 1 章 标题」、相应 Markdown 标题及旧稿的「【第 1 章场景】」。保留公共说明和同章大纲、场景。存在明确分章却找不到目标时提示补齐。没有可识别章号时原样使用整份规划 |
 | `generated_chapter_text(text)` | 仅在新正文回复进入编辑区时，去除整篇外层的常见代码围栏、行首标题井号和成对的加粗星号。保留自然段与缩进。旧稿、作者编辑和讨论均不经过此处理 |
 | `DiscussionSnapshot.copy(book, saved, stage, chapter)` | 从编辑缓冲复制不可变的作品资料，按已保存内容标记未保存位置。章节和材料行号按原文计算 |

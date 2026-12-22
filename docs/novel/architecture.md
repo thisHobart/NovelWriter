@@ -29,7 +29,7 @@
 | 原文行号 | [侧栏](../../core/gui/pages/novel/step_rail.py)、[行号区](../../core/gui/pages/novel/line_numbers.py) | 侧栏保存本机显示偏好，行号区独立于文字绘制。编辑时使用文档段落序号，预览时按原文顺序匹配可见段落 |
 | 生成提示词 | [writing.py](../../core/generation/writing.py) | 从传入数据构建消息，按章选择规划，格式化只读预览。无文件和网络访问 |
 | 讨论快照与工具 | [discussion_context.py](../../core/generation/discussion_context.py)、[discussion_tools.py](../../core/generation/discussion_tools.py) | 复制当前作品，组织讨论内容、材料目录和原文行号，校验六个只读工具的输入 |
-| 模型 | [text_model.py](../../core/generation/text_model.py)、[discussion.py](../../core/generation/discussion.py)、[api_protocol.py](../../core/common/api_protocol.py) | 共用连接配置、异步请求和取消。根据服务商协议选择 Responses 或 Chat，转换为统一结果。直接生成包含规划请求和 Agent 查阅请求，失败回退一次性请求。讨论可执行多轮只读查阅并记录用量 |
+| 模型 | [text_model.py](../../core/generation/text_model.py)、[discussion.py](../../core/generation/discussion.py)、[api_protocol.py](../../core/common/api_protocol.py) | 共用连接配置、异步请求和取消。根据服务商协议选择 Responses 或 Chat，转换为统一结果。直接生成由 Agent 按需调用受限查阅工具，失败回退一次性请求。讨论可执行多轮只读查阅并记录用量 |
 | 存储 | [ProjectFile](../../core/generation/novel_store.py)、[旧格式读取](../../core/generation/legacy.py) | 读取和校验作品，保护并发写入与外部修改，将确认的内容一次写入作品文件 |
 
 界面依赖作品和请求接口。作品、提示词与存储可以脱离 Qt 单独测试。模型使用公共服务商配置，生成和讨论分别使用独立的 [TaskRunner](../interfaces.md#2-任务与状态栏)。短视频和图片模块没有小说业务依赖。
@@ -75,7 +75,7 @@
 
 #### 流式输出的数据流
 
-[流式输出](requirements.md#流式输出)沿用现有生成与讨论通道。小说工作区默认使用流式输出，不改变共享的服务协议配置和短视频文字调用。直接生成先规划查阅，再由 Agent 读取快照原文并生成，失败回退到已保存材料的一次请求。讨论仍由查阅权限和本轮快照决定能读取什么。
+[流式输出](requirements.md#流式输出)沿用现有生成与讨论通道。小说工作区默认使用流式输出，不改变共享的服务协议配置和短视频文字调用。直接生成先接收当前阶段上下文，材料不足时由 Agent 调用受限工具读取快照原文，失败回退到已保存材料的一次请求。讨论仍由查阅权限和本轮快照决定能读取什么。
 
 ```text
 Responses API 或 Chat Completions → 协议适配 → 当前任务
@@ -93,7 +93,7 @@ Responses API 或 Chat Completions → 协议适配 → 当前任务
 
 | 场景 | 可用材料 | 谁决定是否查阅 |
 |---|---|---|
-| 当前正式生成 | 生成任务、作品目录、程序读取的原文和只读工具 | AI 规划查阅，程序执行并回填，Agent 继续查阅 |
+| 当前正式生成 | 生成任务、作品目录、程序读取的原文和只读工具 | Agent 判断材料是否足够，按需调用工具，程序执行并回填 |
 | 直接生成失败回退 | 已保存的必要材料和前文 | 程序一次组装输入 |
 | 1.0.0 讨论 | 发送时的编辑快照，包含未保存标识 | 已勾选时沿用现有查阅流程。未勾选时由作者响应本轮申请 |
 
