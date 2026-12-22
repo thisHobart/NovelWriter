@@ -9,6 +9,7 @@ from core.generation.writing import (
     STORY_STRUCTURE_INSTRUCTION,
     WORLD_SETTING_INSTRUCTION,
     build_messages,
+    build_idea_messages,
     chapter_plan,
     display_messages,
     generated_chapter_text,
@@ -52,20 +53,27 @@ def test_only_upstream_material_is_sent_in_full(book, stage):
 def test_world_prompt_is_story_driven_and_shared_expression_rules_apply(book):
     message = build_messages(book, "world")[1].content
     assert WORLD_SETTING_INSTRUCTION in message
-    assert all(term in message for term in ("故事前提", "关键限制", "冲突来源", "故事用途"))
-    assert DIRECT_CONTENT_RULES in message
+    assert all(term in message for term in ("故事前提", "表层日常秩序", "关键限制", "冲突来源", "故事用途"))
+    assert "法律条款" in message
+    assert DIRECT_CONTENT_RULES not in message
 
 
 @pytest.mark.parametrize(("stage", "instruction", "terms"), [
-    ("characters", CHARACTER_DESIGN_INSTRUCTION, ("目标", "阻力", "关键关系", "代价")),
-    ("structure", STORY_STRUCTURE_INSTRUCTION, ("因果链", "关键选择", "中段转折", "结局后果")),
-    ("scenes", SCENE_PLANNING_INSTRUCTION, ("场景目标", "当前阻力", "转折", "下一场")),
+    ("characters", CHARACTER_DESIGN_INSTRUCTION, ("具体姓名", "表里反差", "说话口吻", "目标", "阻力", "关键关系", "代价", "禁止复述世界设定原文")),
+    ("structure", STORY_STRUCTURE_INSTRUCTION, ("因果链", "关键选择", "中段转折", "结局后果", "禁止把世界设定的限制条款和人物背景再复述一遍")),
+    ("scenes", SCENE_PLANNING_INSTRUCTION, ("表面事件", "暗线推进", "场景目标", "当前阻力", "转折", "下一场")),
 ])
 def test_design_stage_prompts_have_distinct_story_contracts(book, stage, instruction, terms):
     message = build_messages(book, stage)[1].content
     assert instruction in message
     assert all(term in message for term in terms)
-    assert DIRECT_CONTENT_RULES in message
+    assert DIRECT_CONTENT_RULES not in message
+
+
+def test_chapter_prompt_allows_literary_details_and_forbids_reciting_settings(book):
+    message = build_messages(book, "chapters", 1)[1].content
+    assert "合理生活细节" in message
+    assert "严禁让人物直接念出大纲、规则条款或设定术语" in message
 
 
 def test_parameters_are_manual_and_mandatory_material_is_checked_only_at_request(book):
@@ -84,6 +92,15 @@ def test_parameters_are_manual_and_mandatory_material_is_checked_only_at_request
     assert "前文 ·" not in build_messages(book, "chapters", 1)[1].content
     with pytest.raises(ValueError, match="章号"):
         build_messages(book, "chapters", 0)
+
+
+def test_idea_messages_are_structured_and_do_not_invent_details(book):
+    messages = build_idea_messages(book.parameters)
+    assert messages[0].role == "system"
+    assert all(section in messages[1].content for section in (
+        "核心定位与基调", "舞台与设定支点", "核心人物与张力", "主线方向与收束", "内容说明",
+    ))
+    assert "留待后续阶段展开" in messages[1].content
 
 
 def test_prose_style_is_only_for_chapter_generation(book):

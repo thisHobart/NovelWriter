@@ -38,8 +38,8 @@ AI 痕迹控制 · 不复述对白含义，不逐段点评，不在章末强行�
 
 
 def defaults() -> dict[str, str]:
-    return dict(idea="", novel_title="", genre="不限", story_length="短篇小说",
-                theme="", tone="自然流畅")
+    return dict(idea="", novel_title="", genre="", story_length="短篇小说",
+                theme="", tone="")
 
 
 @dataclass(frozen=True)
