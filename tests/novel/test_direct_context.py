@@ -33,7 +33,7 @@ def test_direct_generation_lets_agent_choose_tools(monkeypatch):
         return SimpleNamespace(text="成稿", error="", cancelled=False, trace=trace)
 
     monkeypatch.setattr(text_model, "complete", lambda *_args, **_kwargs: (_ for _ in ()).throw(
-        AssertionError("direct generation must not force a planner request")))
+        AssertionError("direct generation must not force a separate planning request")))
     monkeypatch.setattr(discussion, "discuss", agent)
     reply = direct_context.direct_generate(book, "chapters", 1, config, CancelToken())
 
@@ -120,7 +120,7 @@ def test_direct_generation_forwards_stream_events_to_agent(monkeypatch):
         return SimpleNamespace(text="成稿", error="", cancelled=False, trace=trace)
 
     monkeypatch.setattr(text_model, "complete", lambda *_args, **_kwargs: (_ for _ in ()).throw(
-        AssertionError("direct generation must not force a planner request")))
+        AssertionError("direct generation must not force a separate planning request")))
     monkeypatch.setattr(discussion, "discuss", agent)
     reply = direct_context.direct_generate(book, "chapters", 1, config, CancelToken(),
                                            stream=True, on_event=lambda event: None)
