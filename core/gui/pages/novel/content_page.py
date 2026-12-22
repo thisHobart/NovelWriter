@@ -7,6 +7,7 @@ from PySide6.QtCore import QMimeData, QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import (
     QFont,
     QImage,
+    QPaintEvent,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
@@ -16,6 +17,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -33,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.generation.novel import Message
+from core.generation.novel import DEFAULT_PROSE_STYLE, Message
 from core.generation.writing import display_messages
 from core.gui import icons, theme
 from core.gui.widgets import body_label, secondary_button
@@ -129,7 +131,7 @@ class _MaterialEditor(QPlainTextEdit):
 class _ChapterSelector(QComboBox):
     """为窄窗口省略长标题，并在所有平台显示下拉箭头。"""
 
-    def paintEvent(self, event) -> None:
+    def paintEvent(self, event: QPaintEvent) -> None:
         painter = QStylePainter(self)
         option = QStyleOptionComboBox()
         self.initStyleOption(option)
@@ -142,9 +144,68 @@ class _ChapterSelector(QComboBox):
         painter.drawPixmap(self.width() - 21, (self.height() - 14) // 2, arrow)
 
 
+class ProseStyleDialog(QDialog):
+    """正文文笔风格配置，独立于作品参数页。"""
+
+    changed = Signal(str, bool)
+    quote_requested = Signal(str)
+
+    def __init__(self, style: str, enabled: bool, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("正文文笔风格")
+        self.resize(620, 520)
+        layout = QVBoxLayout(self)
+        self.enabled = QCheckBox("启用")
+        self.enabled.setChecked(enabled)
+        actions = QHBoxLayout()
+        actions.addWidget(self.enabled)
+        self.restore = secondary_button("恢复默认目标")
+        actions.addWidget(self.restore)
+        actions.addStretch()
+        layout.addLayout(actions)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.style_edit = QPlainTextEdit()
+        self.style_edit.setAccessibleName("正文文笔风格")
+        self.style_edit.setPlainText(style)
+        self.style_edit.setTabChangesFocus(True)
+        layout.addWidget(self.style_edit, 1)
+        bottom = QHBoxLayout()
+        quote = secondary_button("引用选段")
+        quote.clicked.connect(lambda: self.quote_requested.emit(self.style_edit.textCursor().selectedText()))
+        bottom.addWidget(quote)
+        bottom.addStretch()
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        bottom.addWidget(buttons)
+        layout.addLayout(bottom)
+        self.enabled.toggled.connect(self._sync)
+        self.restore.clicked.connect(self._restore)
+        self._sync()
+
+    def _sync(self) -> None:
+        self.style_edit.setEnabled(self.enabled.isChecked())
+        self.restore.setEnabled(self.enabled.isChecked() and self.style_edit.toPlainText() != DEFAULT_PROSE_STYLE)
+        self.status.setText("正文生成使用此文风，AI 讨论可按需查阅。" if self.enabled.isChecked()
+                            else "已关闭，保存的文字会保留但不会用于正文生成。")
+
+    def _restore(self) -> None:
+        self.style_edit.selectAll()
+        self.style_edit.insertPlainText(DEFAULT_PROSE_STYLE)
+        self.style_edit.moveCursor(QTextCursor.Start)
+        self._sync()
+
+    def accept(self) -> None:
+        self.changed.emit(self.style_edit.toPlainText(), self.enabled.isChecked())
+        super().accept()
+
+
 class ChapterNavigation(QWidget):
     valueChanged = Signal(int)
     create_requested = Signal(int)
+    style_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -183,6 +244,9 @@ class ChapterNavigation(QWidget):
         self.total.setObjectName("Secondary")
         row.addWidget(self.total)
         row.addStretch()
+        self.style_button = secondary_button("正文文笔风格")
+        self.style_button.clicked.connect(self.style_requested.emit)
+        row.addWidget(self.style_button)
         self.create = secondary_button("新建章节", "plus")
         self.create.clicked.connect(lambda: self.create_requested.emit(self.catalog[-1][0] + 1))
         row.addWidget(self.create)
@@ -214,6 +278,9 @@ class ChapterNavigation(QWidget):
         self.selector.setToolTip(self.selector.currentText())
         self.previous.setEnabled(index > 0)
         self.next.setEnabled(0 <= index < len(self.catalog) - 1)
+
+    def set_style_enabled(self, enabled: bool) -> None:
+        self.style_button.setText("正文文笔风格" if enabled else "正文文笔风格（未启用）")
 
     def show_directory(self) -> None:
         menu = self._chapter_menu()

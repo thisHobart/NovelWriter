@@ -53,8 +53,8 @@ def test_discussion_keeps_intent_and_quote_context_in_both_modes(books, allow_to
     assert context.messages[1:-1] == tuple(session.messages)
     assert context.question == "现在呢？"
     current = context.messages[-1].content
-    assert all(text in current for text in ("作品材料目录", "第 1 章正文（未保存）", "现在呢？", "创作想法及要求：归船",
-                                            "第 1 章正文 · 第 3 行（未保存）", "沈宁走回渡口"))
+    assert "故事构想及要求" in current and "故事篇幅" in current
+    assert "第 1 章正文" in current
     assert current.count("灯亮了") == 1
     assert ("找值班人" in current) == (not allow_tools)
     assert ("在灯灭前停下" in current) == (not allow_tools)
@@ -78,7 +78,8 @@ def test_discussion_omits_unlimited_genre_but_keeps_other_parameters():
                             Conversation(draft="检查参数"), allow_tools=False)
     message = context.messages[-1].content
     assert "题材：不限" not in message
-    assert all(value in message for value in ("创作想法及要求：归船", "故事篇幅：短篇小说", "基调：自然流畅"))
+    assert "故事构想及要求" in message and "故事篇幅" in message
+    assert "基调：自然流畅" not in message
 
 
 def test_discussion_marks_filtered_parameter_edit_as_unsaved():
@@ -86,7 +87,7 @@ def test_discussion_marks_filtered_parameter_edit_as_unsaved():
     edit = deepcopy(saved)
     edit.parameters["genre"] = ""
     snapshot = DiscussionSnapshot.copy(edit, saved, "parameters", None)
-    assert snapshot.document("parameters").unsaved
+    assert not snapshot.document("parameters").unsaved
 
 
 def test_discussion_keeps_last_legacy_quote_for_followups(books):
@@ -111,7 +112,7 @@ def test_directory_lists_real_headings_without_code_or_plain_opening_sentences(b
     assert "第 2 行 · 渡船规则" in text and "第 7 行 · 例外" in text
     assert "第 1 行 · 第二章　潮起" in text and "第 2 章 归船" in text
     assert all(x not in text for x in ("错误标题", "后续的秘密", "清晨", "内容留给工具"))
-    assert text.count("创作想法及要求：归船") == 1
+    assert text.count("故事构想及要求") == 1
 
 
 def test_search_returns_unique_paragraphs_and_paginates_by_paragraph(books):

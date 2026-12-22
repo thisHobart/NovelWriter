@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from core.common.api_providers import DEFAULT_API_MODEL
 
 STAGES = {
-    "parameters": "作品参数",
+    "parameters": "故事构想",
     "world": "世界设定",
     "characters": "人物设计",
     "structure": "故事结构",
@@ -16,7 +16,7 @@ STAGES = {
 MATERIALS = ("world", "characters", "structure", "scenes")
 SOURCE_LABELS = {**STAGES, "prose_style": "正文文笔风格"}
 PARAMETERS = {
-    "idea": "创作想法及要求",
+    "idea": "故事构想及要求",
     "novel_title": "作品标题",
     "genre": "题材",
     "story_length": "故事篇幅",

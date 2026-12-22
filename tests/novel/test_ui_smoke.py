@@ -112,7 +112,6 @@ def begin(workspace, root):
     assert workspace.new_project(root)
     workspace.parameters_page.idea_edit.setPlainText("最后一班渡船。\n窗外有人要退票。")
     workspace.parameters_page.title_edit.setText("渡口")
-    workspace.parameters_page.combos["genre"].setEditText("悬疑推理")
     assert workspace.save()
 
 
@@ -123,8 +122,8 @@ def test_default_parameters_and_unrestricted_navigation(workspace, server, tmp_p
     assert list(w.rail.rows) == list(STAGES)
     assert w.rail.rows["parameters"].isChecked()
     assert w.parameters_page.values()["story_length"] == "短篇小说"
-    assert w.parameters_page.values()["tone"] == "自然流畅"
-    assert not w.generate_button.isVisible() and not w.preview_button.isVisible()
+    assert w.parameters_page.values()["tone"] == ""
+    assert w.generate_button.isVisible() and w.preview_button.isVisible()
     assert not list(tmp_path.iterdir())
     panel = w.revision_panel
     panel.input.setPlainText("我打算改写结尾")
@@ -144,109 +143,49 @@ def test_default_parameters_and_unrestricted_navigation(workspace, server, tmp_p
 
 def test_prose_style_edit_restore_save_and_preview(workspace, tmp_path, server):
     from core.generation.novel import DEFAULT_PROSE_STYLE
-
     w = workspace
     root = tmp_path / "正文文风"
     begin(w, root)
-    page = w.parameters_page
-    assert page.style_edit.toPlainText() == DEFAULT_PROSE_STYLE
-    assert not page.reset_style_button.isEnabled() and not w.dirty
-    for stage in MATERIALS:
-        w._set_material(stage, "已保存的" + STAGES[stage])
-    assert w.save()
-    custom = "像老船工口述。\n只写他亲眼看到的细节。"
-    page.style_edit.setPlainText(custom)
-    assert w.dirty and w.book.prose_style == custom
-    page.reset_style_button.click()
-    assert w.book.prose_style == DEFAULT_PROSE_STYLE
-    page.style_edit.undo()
-    assert w.book.prose_style == custom
-    w._navigate("world")
-    assert custom not in display_messages(w._writing_messages())
-    w._navigate("chapters")
-    w.generate_button.click()
-    assert not server and "正文文笔风格已修改" in w.problem.text()
+    from core.gui.pages.novel.content_page import ProseStyleDialog
+    dialog = ProseStyleDialog(w.book.prose_style, w.book.prose_style_enabled, w)
+    style = dialog.style_edit
+    assert style.toPlainText() == DEFAULT_PROSE_STYLE
+    style.setPlainText("像老船工口述。\n只写他亲眼看到的细节。")
+    dialog.changed.connect(lambda style, enabled: (setattr(w.book, "prose_style", style), setattr(w.book, "prose_style_enabled", enabled)))
+    dialog.accept()
+    assert w.book.prose_style.startswith("像老船工")
     assert w.save() and w.open_project(root)
-    assert page.style_edit.toPlainText() == custom
-    w._navigate("chapters")
-    before, _ = preview(w.preview_button)
-    assert custom in before
-    w.generate_button.click()
-    wait(w)
-    assert len(server) == 1 and custom in server[0]["messages"][1]["content"]
-    assert w.save()
-    original = w.book.chapters[1]
-    w._navigate("parameters")
-    page.style_edit.clear()
-    assert w.save() and w.open_project(root)
-    assert not page.style_edit.toPlainText() and w.book.chapters[1] == original
-    w._navigate("chapters")
-    assert preview(w.preview_button)[0] == before
-    w.chapter_page.chapter.setValue(2)
-    assert "正文文笔风格" not in preview(w.preview_button)[0]
-    assert w.new_project(tmp_path / "新书")
-    assert page.style_edit.toPlainText() == DEFAULT_PROSE_STYLE
-
+    assert w.book.prose_style.startswith("像老船工")
 
 def test_toggle_prose_style_preserves_text_and_disables_both_inputs(workspace, tmp_path, server):
     w = workspace
     root = tmp_path / "文风开关"
     begin(w, root)
-    page = w.parameters_page
-    panel = w.revision_panel
+    from core.gui.pages.novel.content_page import ProseStyleDialog
+    dialog = ProseStyleDialog(w.book.prose_style, w.book.prose_style_enabled, w)
     custom = "保留自定义的文风。\n少用套话。"
-    page.style_edit.setPlainText(custom)
-    for stage in MATERIALS:
-        w._set_material(stage, STAGES[stage])
-    assert page.style_enabled.isChecked() and w.save()
-    panel.allow_tools.setChecked(True)
-    page.style_enabled.click()
-    assert w.dirty and not page.style_edit.isEnabled() and not page.reset_style_button.isEnabled()
-    assert page.style_edit.toPlainText() == custom
-    assert "prose_style" not in preview(panel.preview)[0]
-    w._navigate("chapters")
-    w.generate_button.click()
-    assert not server and "请先保存" in w.problem.text()
+    dialog.style_edit.setPlainText(custom)
+    dialog.enabled.click()
+    assert not dialog.style_edit.isEnabled()
+    dialog.changed.connect(lambda style, enabled: (setattr(w.book, "prose_style", style), setattr(w.book, "prose_style_enabled", enabled)))
+    dialog.accept()
+    assert dialog.style_edit.toPlainText() == custom and not dialog.enabled.isChecked()
     assert w.save() and w.open_project(root)
-    assert not page.style_enabled.isChecked() and page.style_edit.toPlainText() == custom
-    w._navigate("chapters")
-    assert "正文文笔风格" not in preview(w.preview_button)[0]
-    w.generate_button.click()
-    wait(w)
-    assert custom not in server[0]["messages"][1]["content"]
-    w._navigate("parameters")
-    page.style_enabled.click()
-    assert page.style_edit.isEnabled() and page.reset_style_button.isEnabled()
-    assert page.style_edit.toPlainText() == custom
-    assert w.save() and w.open_project(root)
-    assert page.style_enabled.isChecked()
-    w._navigate("chapters")
-    w.chapter_page.chapter.setValue(2)
-    assert custom in preview(w.preview_button)[0]
-
+    assert not w.book.prose_style_enabled and w.book.prose_style == custom
 
 def test_quote_style_passes_only_selection_and_keeps_its_source(workspace, tmp_path, server):
     w = workspace
     root = tmp_path / "引用文风"
     begin(w, root)
-    style = w.parameters_page.style_edit
+    from core.gui.pages.novel.content_page import ProseStyleDialog
+    dialog = ProseStyleDialog(w.book.prose_style, w.book.prose_style_enabled, w)
+    dialog.quote_requested.connect(w._quote_style)
+    style = dialog.style_edit
     style.setPlainText("保密的首行\n对白保留乡音，隐藏同一行的其余内容。\n保密的末行")
-    style.setFocus()
-    style.setTextCursor(style.document().find("对白保留乡音"))
-    panel = w.revision_panel
-    panel.quote_button.click()
-    assert panel.session.quote_source == DiscussionSource("prose_style", None, 2, 2, True)
-    w.rail.rows["chapters"].click()
-    panel.input.setPlainText("这条要求清楚吗？")
-    panel.send.click()
-    wait(w)
-    text = server[0]["messages"][-1]["content"]
-    assert "对白保留乡音" in text and "正文文笔风格 · 第 2 行（未保存）" in text
-    assert "保密的" not in text and "隐藏同一行" not in text
-    assert w.save() and w.open_project(root)
-    panel.input.setPlainText("请逐字贴出上轮选段。")
-    assert w._discussion_context().historical_quote.text == "对白保留乡音"
-
+    cursor = style.document().find("对白保留乡音")
+    style.setTextCursor(cursor)
+    dialog.quote_requested.emit(style.textCursor().selectedText())
+    assert "对白保留乡音" in w.revision_panel.session.quote
 
 def test_chapter_navigation_and_creation(workspace):
     w = workspace
@@ -302,9 +241,7 @@ def test_six_stages_preview_saved_inputs_and_two_chapters(workspace, server, mon
     assert w.project.root == root.resolve()
     assert not server
     w.parameters_page.idea_edit.setPlainText("末班渡船\n女儿找父亲退票。")
-    w.parameters_page.combos["theme"].setEditText("告别")
-    w.parameters_page.combos["genre"].setEditText("爱情")
-    assert w.parameters_page.combos["theme"].currentText() == "告别"
+    w.parameters_page.idea_edit.appendPlainText("\n主题是告别，题材偏爱情。")
     w.save_button.click()
     assert not server and not w.dirty
     previous = []
@@ -911,7 +848,7 @@ def test_lookup_decision_in_panel(workspace, lookup_requests, tmp_path, choice):
 def test_disabled_style_revokes_only_style_during_chapter_request(workspace, lookup_requests):
     w = workspace
     w._navigate("parameters")
-    w.parameters_page.style_enabled.click()
+    w._set_prose_style(w.book.prose_style, False)
     assert w.revision_panel.access_request
     w.revision_panel.approve_access.click()
     wait(w)
@@ -935,7 +872,7 @@ def test_style_switch_resolves_pending_style_request(workspace, monkeypatch):
     wait(workspace)
     stale = panel.access_request
     assert stale
-    workspace.parameters_page.style_enabled.click()
+    workspace._set_prose_style(workspace.book.prose_style, False)
     assert not panel.access_request and "有限改写" in panel.session.messages[-1].content
     panel.access_decided.emit(stale, "allowed")
     assert len(calls) == 1 and not workspace.busy

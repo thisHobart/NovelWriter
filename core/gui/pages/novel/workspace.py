@@ -45,13 +45,14 @@ from core.generation.novel_store import FILENAME, ProjectFile
 from core.generation.streaming import StreamEvent
 from core.generation.writing import (
     CHAPTER_HEADING,
+    build_idea_messages,
     build_messages,
     generated_chapter_text,
     target_key,
 )
 from core.gui.feature import FeatureHost
 from core.gui.model_config_dialog import ModelConfigDialog
-from core.gui.pages.novel.content_page import ContentPage, PromptDialog
+from core.gui.pages.novel.content_page import ContentPage, PromptDialog, ProseStyleDialog
 from core.gui.pages.novel.discussion_meter import DiscussionMeter
 from core.gui.pages.novel.parameters_page import ParametersPage
 from core.gui.pages.novel.revision_panel import RevisionPanel
@@ -62,7 +63,7 @@ from core.gui.widgets import PageHeader, primary_button, secondary_button
 from core.gui.widgets.status_bar import TaskText
 
 SUBTITLES = {
-    "parameters": "填写创作想法，按需调整默认参数",
+    "parameters": "整理故事构想，按需调整标题与篇幅",
     "world": "依据作品参数",
     "characters": "依据作品参数、世界设定",
     "structure": "依据作品参数、世界设定和人物设计",
@@ -176,6 +177,7 @@ class NovelWorkspace(QWidget):
         self.chapter_page.editor.textChanged.connect(self._chapter_changed)
         self.chapter_page.chapter.valueChanged.connect(self._show_chapter)
         self.chapter_page.chapter.create_requested.connect(self._create_chapter)
+        self.chapter_page.chapter.style_requested.connect(self._edit_prose_style)
         self.revision_panel.changed.connect(self._changed)
         self.revision_panel.history.currentIndexChanged.connect(self._schedule_capacity)
         self.revision_panel.allow_tools.toggled.connect(self._schedule_capacity)
@@ -197,7 +199,8 @@ class NovelWorkspace(QWidget):
             self.project = project
             self.book = book
             self.saved = deepcopy(book)
-            self.parameters_page.set_values(book.parameters, book.prose_style, book.prose_style_enabled)
+            self.parameters_page.set_values(book.parameters)
+            self.chapter_page.chapter.set_style_enabled(book.prose_style_enabled)
             self.rail.set_work_title(book.parameters["novel_title"])
             self._restore_model(book.provider)
             for stage in MATERIALS:
@@ -231,18 +234,35 @@ class NovelWorkspace(QWidget):
     def _parameters_changed(self) -> None:
         if not self._loading:
             self.book.parameters = self.parameters_page.values()
-            self.book.prose_style = self.parameters_page.style_edit.toPlainText()
-            enabled = self.parameters_page.style_enabled.isChecked()
-            self.book.prose_style_enabled = enabled
-            pending = self._pending_access
-            if not enabled and pending and pending.context.snapshot.prose_style is not None:
-                request = pending.first.access_request
-                if request.needs_style:
-                    self._decide_access(request, "declined")
-                else:
-                    self._pending_access = replace(pending, context=request.revoke_style())
             self.rail.set_work_title(self.book.parameters["novel_title"])
             self._changed()
+
+    def _edit_prose_style(self) -> None:
+        dialog = ProseStyleDialog(self.book.prose_style, self.book.prose_style_enabled, self)
+        dialog.quote_requested.connect(self._quote_style)
+        try:
+            if dialog.exec() == QDialog.Accepted:
+                self._set_prose_style(dialog.style_edit.toPlainText(), dialog.enabled.isChecked())
+        finally:
+            dialog.deleteLater()
+
+    def _set_prose_style(self, style: str, enabled: bool) -> None:
+        self.book.prose_style = style
+        self.book.prose_style_enabled = enabled
+        self.chapter_page.chapter.set_style_enabled(enabled)
+        pending = self._pending_access
+        if not enabled and pending and pending.context.snapshot.prose_style is not None:
+            request = pending.first.access_request
+            if request.needs_style:
+                self._decide_access(request, "declined")
+            else:
+                self._pending_access = replace(pending, context=request.revoke_style())
+        self._changed()
+
+    def _quote_style(self, text: str) -> None:
+        if text.strip():
+            source = DiscussionSource("prose_style", unsaved=self.book.active_prose_style != self.saved.active_prose_style)
+            self.revision_panel.attach("正文文笔风格\n" + text, source)
 
     def _create_chapter(self, number: int) -> None:
         self.book.chapters.setdefault(number, "")
@@ -301,6 +321,8 @@ class NovelWorkspace(QWidget):
         self.chapter_page.chapter.set_catalog(entries)
 
     def _has_content(self) -> bool:
+        if self.stage == "parameters":
+            return self.parameters_page.generated_idea_unchanged
         if self.stage in MATERIALS:
             return bool(self.book.texts[self.stage])
         return not self.chapter_page.editor.document().isEmpty()
@@ -335,13 +357,16 @@ class NovelWorkspace(QWidget):
     def _buttons(self) -> None:
         self.revision_panel.set_target(self._discussion_target().label)
         self._schedule_capacity()
-        writing = self.stage != "parameters"
-        self.generate_button.setVisible(writing)
-        self.preview_button.setVisible(writing)
-        if writing:
-            has_text = self._has_content()
-            self.generate_button.setEnabled(not self.runner.busy and not has_text)
-            self.generate_button.setToolTip("已有内容，可查看和保存" if has_text else "仅生成当前内容")
+        self.generate_button.setVisible(True)
+        self.preview_button.setVisible(True)
+        has_text = self._has_content()
+        has_idea = bool(self.book.parameters.get("idea", "").strip())
+        can_generate = has_idea if self.stage == "parameters" else not has_text
+        if self.stage == "parameters":
+            can_generate = has_idea and not has_text
+            self.preview_button.setEnabled(has_idea or "parameters" in self.book.requests)
+        self.generate_button.setEnabled(not self.runner.busy and can_generate)
+        self.generate_button.setToolTip("已有内容，可查看和保存" if has_text else "仅生成当前内容")
 
     def _new(self) -> None:
         directory = QFileDialog.getExistingDirectory(self, "新建作品 · 选择或创建一个空目录")
@@ -447,6 +472,8 @@ class NovelWorkspace(QWidget):
 
     # 请求内容。导航只选页面，只有准备发送时才检查作者保存的材料。
     def _writing_messages(self) -> tuple[Message, ...]:
+        if self.stage == "parameters":
+            return build_idea_messages(self.book.parameters)
         if self.project is None:
             raise ValueError("请先保存作品，再使用已保存的材料生成")
         if self.saved.parameters != self.book.parameters:
@@ -486,8 +513,6 @@ class NovelWorkspace(QWidget):
             dialog.deleteLater()
 
     def _preview(self) -> None:
-        if self.stage not in self.pages:
-            return
         key = target_key(self.stage, self.chapter_page.chapter.value())
         title = STAGES[self.stage] + " · 提示词"
         if key in self.book.requests and self._has_content():
@@ -499,9 +524,9 @@ class NovelWorkspace(QWidget):
             self._error("无法预览", str(exc))
 
     def _generate(self) -> None:
-        if self.runner.busy or self.stage not in self.pages:
+        if self.runner.busy or self.stage not in (*MATERIALS, "chapters", "parameters"):
             return
-        page = self.pages[self.stage]
+        page = self.parameters_page if self.stage == "parameters" else self.pages[self.stage]
         if self._has_content():
             return
         number = self.chapter_page.chapter.value()
@@ -521,11 +546,15 @@ class NovelWorkspace(QWidget):
                 if not body.strip():
                     return False
                 page.editor.setPlainText(body)
+            elif stage == "parameters":
+                page.apply_generated_idea(text)
+                self.book.parameters["idea"] = text
+                self._changed()
             else:
                 self._set_material(stage, text)
             return True
 
-        self._request(key, label, messages, show_result, page, agentic=True)
+        self._request(key, label, messages, show_result, page, agentic=stage != "parameters")
 
     def _quote(self) -> None:
         page = self.stack.currentWidget()
@@ -535,10 +564,7 @@ class NovelWorkspace(QWidget):
             return
         source = self._discussion_target()
         cursor = None
-        if self.stage == "parameters" and page.style_edit.hasFocus():
-            source = DiscussionSource("prose_style", unsaved=self.book.active_prose_style != self.saved.active_prose_style)
-            cursor = page.style_edit.textCursor()
-        elif self.stage == "chapters" or (self.stage in MATERIALS and page.edit_button.isChecked()):
+        if self.stage == "chapters" or (self.stage in MATERIALS and page.edit_button.isChecked()):
             cursor = (page.editor if self.stage == "chapters" else page.source).textCursor()
         if cursor is not None:
             document = cursor.document()
@@ -837,10 +863,10 @@ class NovelWorkspace(QWidget):
         for widget in (self.rail.model_combo, self.rail.config_button):
             widget.setEnabled(not self.busy and self._pending_access is None)
         self.parameters_page.setEnabled(not self.runner.busy)
-        self.parameters_page.style_enabled.setEnabled(not self.chat_runner.busy)
         for stage in MATERIALS:
             self.pages[stage].source.setReadOnly(self.runner.busy)
         self.chapter_page.chapter.setEnabled(not self.runner.busy)
+        self.chapter_page.chapter.style_button.setEnabled(not self.busy)
         self.chapter_page.editor.setReadOnly(self.runner.busy)
         self.revision_panel.set_busy(self.chat_runner.busy)
         self._buttons()
